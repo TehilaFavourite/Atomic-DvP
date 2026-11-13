@@ -1,0 +1,16 @@
+# Foundry build output
+out/
+cache/
+
+# Foundry broadcast logs from the disposable local network
+broadcast/
+
+# Secrets
+.env
+.env.*
+key
+key.priv
+*.key
+
+# macOS
+.DS_Store

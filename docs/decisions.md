@@ -1,0 +1,80 @@
+# Design decisions
+
+## M0: QBFT validator management
+
+- **Context:** The network needs to add and remove validators with explicit approval and a review delay.
+- **Options:** Besu block-header voting, or contract-based validator selection.
+- **Choice:** Use contract-based selection, with a 2-of-3 Safe as the only proposer and canceller for an OpenZeppelin `TimelockController`. The Safe and timelock are deployed after the network starts; a temporary genesis owner transfers validator-contract ownership to the timelock, then gives up control. Governance keys are separate from validator node keys.
+- **Rejected option:** Block-header voting can add and remove validators through `qbft_proposeValidatorVote`; a majority of existing validators must propose the same change. It was rejected because it does not enforce the required EVM-level Safe approval and timelock policy, not because membership changes require a genesis transition.
+- **Executor:** Grant `EXECUTOR_ROLE` to the zero address. Anyone can trigger an operation only after it has been approved and becomes ready; the executor cannot alter its target or calldata. In M0 this means any account able to transact. Once M1 account permissioning is enabled, only approved accounts can submit the execution transaction.
+- **Ordering:** Use the timelock operation's predecessor parameter for dependent changes, such as adding a validator before removing another, so they cannot execute out of order.
+- **Timelock administration:** The timelock administers itself after setup. Its optional setup admin renounces its role once configuration is complete. Changing the minimum delay is itself an operation scheduled through the timelock, so the current delay applies to a delay change.
+- **Validator floor and quorum:** The validator contract rejects a removal that would leave fewer than four validators. Four validators require three signatures and tolerate one unavailable/faulty validator. Five require four signatures and still tolerate only one; adding a fifth does not raise QBFT's fault tolerance to two. The fifth node must be running and synced with the network before its addition executes.
+- **Consequences and checks:** Contract selection requires the validator contract address in QBFT configuration and its initial validator set in genesis storage. M0 will add a fifth validator only after the fifth node is running and synced, verify blocks continue, remove it, and verify blocks continue again. Tests will cover the readiness gate, the 2-of-3 threshold, the temporary genesis owner's loss of control (its validator-contract calls revert after the ownership transfer), the four-validator floor, delay enforcement, cancellation, execution by an approved account, rejection of execution before the operation is ready, rejection of execution with altered calldata (which yields a different, unscheduled operation ID), and predecessor ordering. OpenZeppelin computes an operation ID from its target, value, calldata, predecessor, and salt. Cancelling resets that operation to `Unset`, so the Safe can schedule it again with the same ID and a fresh full delay; a different salt produces a different ID. Tests will confirm a cancelled operation cannot execute unless rescheduled, an executed (`Done`) ID cannot be scheduled again, and a rescheduled operation must wait through a fresh delay.
+
+## M0: Timelock duration
+
+- **Context:** Governance changes need time for review and cancellation before execution.
+- **Options:** A local-only short delay or a longer production-style review window.
+- **Choice:** Read the minimum delay from configuration. Use 60 seconds for the local network and document 24–48 hours for a production-style network.
+- **Consequences:** Local integration tests can exercise the complete schedule/wait/execute lifecycle without making the delay a hard-coded contract assumption. A production-style 24–48 hour window allows participants time to review and cancel a change; it is a governance recommendation, not a production security guarantee. Since the timelock administers itself, changing the delay must also be scheduled and wait out the currently configured delay.
+
+## M0: Besu image pinning
+
+- **Context:** All four validators must run the same reproducible Besu build.
+- **Options:** A floating image tag or an explicit release tag and immutable digest.
+- **Choice:** Pin `hyperledger/besu:26.11.0@sha256:3d6ac0368d449c13c4ba075acac90d6b96afa5b3113295385d88c4d5122c8808`. This is the multi-platform OCI index digest listed for the `26.11.0` tag. Define the image once in the Compose configuration and share it across all four validator services.
+- **Consequences:** Updating Besu requires an explicit tag and digest change. Docker can select the appropriate architecture-specific image from the pinned index.
+- **References:** [Besu 26.11.0 release](https://github.com/besu-eth/besu/releases/tag/26.11.0); [Docker Hub image tag metadata](https://hub.docker.com/v2/repositories/hyperledger/besu/tags/26.11.0).
+
+## M0: Solidity compiler and EVM target
+
+- **Context:** The compiler must be current while its emitted opcodes remain supported by the Besu network.
+- **Choice:** Pin Solidity `0.8.38` and explicitly set Foundry's `evm_version` to `osaka`. Solidity 0.8.38's compiler default is Osaka; Foundry 1.8.5's own default is Prague. Besu 26.11 supports Osaka in genesis, so configure the same fork at genesis rather than relying on either tool's default.
+- **Compatibility check:** Add a check that fails when the configured Foundry EVM target is newer than the fork active in the network genesis configuration.
+- **EIP-7702 consequence:** Prague introduced EIP-7702, which allows an EOA to delegate execution to contract code; Osaka includes it. M1 account permissioning and M2 identity/compliance checks must account for allowlisted EOAs whose delegated code can affect how they act.
+- **References:** [Solidity 0.8.38 release](https://github.com/argotorg/solidity/releases/tag/v0.8.38); [Solidity EVM targets](https://docs.soliditylang.org/en/latest/using-the-compiler.html#setting-the-evm-version-to-target); [Foundry compiler configuration](https://getfoundry.sh/config/reference/solidity-compiler); [Besu genesis items](https://docs.besu-eth.org/public-networks/reference/genesis-items); [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702).
+
+## M0: Per-transaction gas cap
+
+- **Context:** The QBFT network limits transaction gas independently of its block gas limit.
+- **Choice:** Keep and explicitly set Besu's EIP-7825 `pertxgaslimit` to `16777216` (`2^24`) gas; do not disable it.
+- **Consequences and checks:** The cap applies by default when `pertxgaslimit` is omitted, and applies even when the block gas limit is larger. Check that the largest M0 contract deployments fit below the cap. M4 settlement batches must also fit in one capped transaction; bound batch size and preserve atomicity rather than splitting a settlement's legs across transactions.
+- **References:** [Besu QBFT configuration](https://docs.besu-eth.org/private-networks/how-to/configure/consensus/qbft); [EIP-7825](https://eips.ethereum.org/EIPS/eip-7825).
+
+## M0: P-256 signature verification
+
+- **Context:** Institutional signers may later use hardware-backed secp256r1 (P-256) keys.
+- **Choice:** Keep Osaka active, which makes Besu 26.11's EIP-7951 P256VERIFY precompile available at `0x100`.
+- **Consequences:** The precompile verifies signatures; signing remains off-chain or in a hardware signer. This is a future capability, not part of M0 settlement behavior.
+- **References:** [Besu 26.11.0 Osaka precompile registry](https://github.com/besu-eth/besu/blob/26.11.0/evm/src/main/java/org/hyperledger/besu/evm/precompile/MainnetPrecompiledContracts.java); [EIP-7951](https://eips.ethereum.org/EIPS/eip-7951).
+
+## M0: Test-contract deployment
+
+- **Context:** The test contract must be deployable to the Besu network through a repeatable workflow.
+- **Options:** A Foundry deployment script or a direct `forge create` command.
+- **Choice:** Use a Foundry script with broadcast.
+- **Deployment inputs:** Read the RPC URL from network configuration. Use a deployer key stored in a Foundry encrypted keystore; never put the raw private key in configuration.
+- **Post-deployment checks:** Confirm the deployed address has code and successfully read back a known value from the deployed contract.
+- **Address output:** Write deployed contract addresses and chain metadata to a per-network JSON file for the M5 Rust service.
+- **Consequences:** Deployment steps are versioned and can be extended as the network contracts are added, while the same output provides a stable handoff to the off-chain service.
+
+## M0: Safe deployment
+
+- **Context:** The validator-management Safe must use identifiable, verifiable official contract code on the private chain.
+- **Options:** A custom multisig implementation or the official Safe contracts.
+- **Choice:** Pin the latest stable official Safe Smart Account release checked for M0, `v1.5.0`. Deploy the official singleton and proxy factory artifacts, then create a Safe proxy with three separate governance owners and a threshold of two.
+- **Verification:** Use the official `safe-deployments` v1.5.0 metadata and code hashes. Record the pinned release/artifact identity, deployed addresses, and transaction hashes. Verify deployed runtime code against the published hashes, and read back the Safe proxy's singleton, owners, and threshold.
+- **Consequences:** The Safe is deployed after network startup, not embedded in genesis. The temporary genesis owner transfers validator-contract ownership to the timelock after the Safe and timelock are configured, then loses its authority.
+- **References:** [Safe Smart Account v1.5.0 release](https://github.com/safe-fndn/safe-smart-account/releases/tag/v1.5.0); [official Safe deployment artifacts](https://github.com/safe-global/safe-deployments/tree/main/src/assets/v1.5.0).
+
+## M0: Rolling upgrades
+
+- **Context:** Besu upgrades must not take down the network unnecessarily.
+- **Choice:** Document a rolling procedure that upgrades one validator at a time and confirms block production after each validator returns.
+- **Consequences:** The procedure will be documented in `UPGRADING.md` and exercised as a network-fault scenario in M6.
+
+## References checked
+
+- [Besu QBFT configuration and validator management](https://docs.besu-eth.org/private-networks/how-to/configure/consensus/qbft)
+- [OpenZeppelin TimelockController access-control guide](https://docs.openzeppelin.com/contracts/5.x/access-control#delayed_operation)
