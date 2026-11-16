@@ -34,6 +34,26 @@
 - **Consequences:** Updating Besu requires an explicit tag and digest change. Docker can select the appropriate architecture-specific image from the pinned index.
 - **References:** [Besu 26.11.0 release](https://github.com/besu-eth/besu/releases/tag/26.11.0); [Docker Hub image tag metadata](https://hub.docker.com/v2/repositories/hyperledger/besu/tags/26.11.0).
 
+## M0: Docker Compose network
+
+- **Context:** Four validators must find each other deterministically, expose as little as possible to the host, and be wiped and restarted cleanly.
+- **Choice:** One Compose file (`compose.yaml`). The pinned image and shared Besu settings are defined once in a YAML anchor and merged into each node. Settings are passed as `BESU_*` environment variables rather than CLI flags, because the image's entry script joins CLI arguments into one string and re-splits them.
+- **Peering:** Fixed container IPs on a dedicated `172.30.10.0/24` bridge network, peer discovery disabled, peers listed in a static-nodes file, each node advertising its own fixed IP (`p2p-host`), and P2P connections restricted to that subnet (`net-restrict`). P2P ports are not published to the host.
+- **RPC exposure:** Each node's JSON-RPC HTTP port is published on `127.0.0.1` only (host ports 8545–8548). All nodes enable only `ETH,NET,WEB3`; node1 alone also enables `QBFT`. Host allowlist is `localhost,127.0.0.1`; CORS origins are `none`.
+- **Keys and data:** Each node key, the genesis file and the static-nodes file are bind-mounted read-only. Chain data lives in one named volume per node, so `docker compose down -v` wipes the chain without touching keys or config.
+- **Key permissions:** The host key stays mode `600`, owned by the host user. It is mounted read-only at a staging path; before Besu starts, the container's root copies it into a memory-only tmpfs (`/opt/besu/keys`, mode `0700`, owned by `besu`) as a `0400` file owned by the image's `besu` user (uid 1000), then runs the image's normal entry script. Root can read the staged file on standard Docker because it holds `CAP_DAC_OVERRIDE`; under rootless Docker, container root maps to the host user who owns the file. Rejected: making the host key world-readable (`644`), which exposes it to every local user; `chown`-ing it to uid 1000, which needs `sudo` and differs per CI runner; and running the container as the host user, which skips the entry script's ownership fix for the named data volume. Limitation: Docker with user-namespace remapping maps container root to an unprivileged uid that cannot read the key. On SELinux hosts the mounts need a relabel option.
+- **Sync mode:** Set `FULL` explicitly. Besu already defaults to full sync on QBFT networks; snap sync would require existing nodes to serve snap data. In FULL mode `--sync-min-peers` has no effect (Besu 26.11 syncs from the best available peer and logs a warning if the option is set), so it is left unset. Its default of 5 can still appear in a "Waiting for 5 peers minimum" log line, which is cosmetic.
+- **Health:** Each node's healthcheck calls Besu's `/readiness` endpoint (default: at least one peer, within two blocks of the best known block). Readiness is not proof of block production; tests check block height separately.
+- **Restarts:** `restart: "no"`, so a validator stopped in a fault scenario stays stopped.
+- **Consequences and checks:** Docker creates an empty directory in place of a missing bind-mounted file, so the network must never be started before keys, genesis and static-nodes exist. At first start, verify that discovery (DiscV4 and DiscV5, both on by default since Besu 26.10) is off and that `net_version` equals the chain ID.
+- **References:** [Besu start node: BFT networks use full sync by default](https://docs.besu-eth.org/private-networks/get-started/start-node); Besu 26.11.0 source, `BesuCommand.java` (`--sync-min-peers is ignored in FULL sync-mode`) and `FullSyncTargetManager.java`; [Besu readiness endpoint](https://docs.besu-eth.org/public-networks/how-to/use-besu-api/json-rpc).
+
+## M0: Chain ID
+
+- **Context:** Genesis and `--network-id` need a chain ID. Wallets and signing tools use it to prevent cross-chain replay of signed transactions (EIP-155).
+- **Choice:** `1112026`, checked as unregistered in the public chainid.network registry and on chainlist.org (common development IDs `1337` and `31337` and the nearby `2026` are registered to other chains).
+- **Consequences:** The same value must appear in genesis `chainId` and `BESU_NETWORK_ID`.
+
 ## M0: Solidity compiler and EVM target
 
 - **Context:** The compiler must be current while its emitted opcodes remain supported by the Besu network.
@@ -101,6 +121,7 @@
 - **Context:** Besu upgrades must not take down the network unnecessarily.
 - **Choice:** Document a rolling procedure that upgrades one validator at a time and confirms block production after each validator returns.
 - **Consequences:** The procedure will be documented in `UPGRADING.md` and exercised as a network-fault scenario in M6.
+- **M6 note:** `compose.yaml` defines the Besu image once, in the shared `x-besu-node` block, so changing it upgrades all four nodes at once. A rolling upgrade therefore needs a per-node image override (for example a Compose override file that sets `image` on one service), applied and verified one node at a time, before the shared image is finally updated.
 
 ## References checked
 

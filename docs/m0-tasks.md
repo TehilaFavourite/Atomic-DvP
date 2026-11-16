@@ -10,7 +10,10 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 ## Network
 
-- [ ] Docker Compose with four Besu validators sharing the pinned `hyperledger/besu:26.11.0@sha256:3d6ac036…8808` image.
+- [x] Docker Compose with four Besu validators sharing the pinned `hyperledger/besu:26.11.0@sha256:3d6ac036…8808` image.
+- [x] Generate four node keys (`network/nodes/nodeN/key`, git-ignored) with `scripts/gen-node-keys.sh`.
+- [ ] Generate `network/static-nodes.json` from the nodes' public keys.
+- [ ] First-start checks: discovery off, `net_version` = chain ID, sync mode FULL, keys copied into tmpfs and readable only by `besu`, all four nodes healthy and producing blocks.
 - [ ] Genesis: Osaka active, QBFT contract-based validator selection, validator contract address and initial four-validator set in genesis storage, `pertxgaslimit` = `16777216`.
 - [x] Foundry project: Solidity `0.8.38`, `evm_version = "osaka"`, optimizer on (200 runs), storage layout in artifacts.
 - [ ] Genesis storage generator: build, read the validator contract's storage layout, write `alloc` code and storage; fail if the artifact has any immutable references.
@@ -52,4 +55,4 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 ## Documentation
 
-- [ ] `UPGRADING.md`: rolling, one-validator-at-a-time Besu upgrade procedure (exercised in M6).
+- [ ] `UPGRADING.md`: rolling, one-validator-at-a-time Besu upgrade procedure (exercised in M6). The image is defined once in `compose.yaml`, so the procedure needs a per-node image override. After any image change, check that `/opt/besu/bin/besu-entry.sh` still exists in the new image, because our Compose entrypoint calls it directly.
