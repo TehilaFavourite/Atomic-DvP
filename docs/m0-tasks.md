@@ -12,7 +12,7 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 - [x] Docker Compose with four Besu validators sharing the pinned `hyperledger/besu:26.11.0@sha256:3d6ac036…8808` image.
 - [x] Generate four node keys (`network/nodes/nodeN/key`, git-ignored) with `scripts/gen-node-keys.sh`.
-- [ ] Generate `network/static-nodes.json` from the nodes' public keys.
+- [x] Generate `network/static-nodes.json` from the nodes' public keys and Compose IPs with `scripts/gen-static-nodes.sh`.
 - [ ] First-start checks: discovery off, `net_version` = chain ID, sync mode FULL, keys copied into tmpfs and readable only by `besu`, all four nodes healthy and producing blocks.
 - [ ] Genesis: Osaka active, QBFT contract-based validator selection, validator contract address and initial four-validator set in genesis storage, `pertxgaslimit` = `16777216`.
 - [x] Foundry project: Solidity `0.8.38`, `evm_version = "osaka"`, optimizer on (200 runs), storage layout in artifacts.
