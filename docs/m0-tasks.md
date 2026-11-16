@@ -20,13 +20,14 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 ## Contracts and deployment
 
-- [ ] Validator contract: owner-controlled add/remove, rejects removals that would leave fewer than four validators.
+- [ ] Validator contract (option A): owner-controlled add/remove with 4–32 bounds, two-step ownership, no renounce, events, not upgradeable.
 - [ ] Foundry deployment script (broadcast) for the test contract.
 - [ ] Post-deployment checks: deployed address has code; read back a known value.
 - [ ] Write deployed addresses and chain metadata to a per-network JSON file for M5.
 - [ ] Deploy official Safe v1.5.0 singleton and proxy factory from Safe's published compiled artifacts (never compiled by this project); verify runtime code against `safe-deployments` hashes; create a 2-of-3 Safe; read back singleton, owners, threshold; record addresses and tx hashes.
 - [ ] Deploy `TimelockController`: Safe as sole proposer and canceller, `EXECUTOR_ROLE` granted to the zero address, timelock as its own admin; setup admin renounces.
-- [ ] Temporary genesis owner transfers validator-contract ownership to the timelock and loses all authority.
+- [ ] Generate the temporary genesis owner as a fresh key used for nothing else (not a validator, Safe owner or deployer key); its address goes into genesis storage as the validator contract's `owner`.
+- [ ] Straight after the network starts, before any other deployment: deploy the Safe and timelock, have the temporary genesis owner call `transferOwnership(timelock)`, then accept through a Safe-scheduled timelock operation. Verify `owner == timelock` and `pendingOwner == 0`; the temporary genesis owner then loses all authority.
 
 ## Executor scope
 
@@ -36,7 +37,10 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 - [ ] 2-of-3 Safe threshold (one signature is insufficient).
 - [ ] Temporary genesis owner loses control: its validator-contract calls revert after the transfer.
-- [ ] Four-validator floor.
+- [ ] Four-validator floor and 32-validator cap.
+- [ ] Key rotation at exactly 4 validators: add-then-remove in one timelock batch succeeds; remove-first reverts.
+- [ ] Key rotation at exactly 32 validators: remove-then-add in one timelock batch succeeds; add-first reverts.
+- [ ] Validator contract invariants: length always 4–32; no duplicates or zero addresses; `indexPlusOne` agrees with the array; `getValidators()` never reverts; only the owner changes state.
 - [ ] Minimum delay enforced; delay changes go through the timelock and wait out the current delay.
 - [ ] Executing before the operation is ready reverts.
 - [ ] Executing with altered calldata reverts (different, unscheduled operation ID).
@@ -50,6 +54,8 @@ Design rationale for each item is in [decisions.md](decisions.md).
 ## Integration run
 
 - [ ] Start the 5th Besu node and confirm it is fully synced **before** the add-validator operation executes.
+  - Node5 joins without restarting nodes 1–4 (checked in Besu 26.11.0 source). Nodes 1–4 read `static-nodes.json` only at startup and have `ADMIN` disabled, but neither is needed: node5 lists nodes 1–4 in its own static-nodes file and dials them, and each of nodes 1–4 accepts the inbound connection. `RlpxAgent.handleIncomingConnection` requires only that the local node is ready and the peer is permitted (our `--net-restrict` subnet; no node permissioning in M0). `EthPeers.gatePeerConnection` then requires a matching fork ID (same genesis), no existing connection, and fewer than `--max-peers` (default 25) peers. Nothing requires the peer to appear in the receiving node's static-nodes file.
+  - Consequences: node5 needs an IP inside `172.30.10.0/24` and the same genesis file. Only node5 redials after a dropped connection, because nodes 1–4 do not list it as static. After M1 node permissioning, node5 must be on the node allowlist before it can connect.
 - [ ] Schedule, wait, and execute adding the 5th validator; verify blocks continue.
 - [ ] Schedule, wait, and execute removing it; verify blocks continue.
 

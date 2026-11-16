@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Generate network/static-nodes.json from the validators' public keys.
 #
 # Usage: scripts/gen-static-nodes.sh

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
 # Generate secp256k1 node keys for the Besu validators.
 #
 # Usage: scripts/gen-node-keys.sh [node-count]   (default: 4)

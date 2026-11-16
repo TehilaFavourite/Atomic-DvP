@@ -83,6 +83,28 @@
 - **Choice:** Genesis stores the contract's runtime bytecode and its storage slots directly; no constructor ever runs. Generate the storage entries from the compiler's storage layout (`extra_output = ["storageLayout"]`), never by hand.
 - **Consequences and checks:** The validator contract must not use `immutable` variables, because their values are written into runtime code by the constructor; in genesis they would be zero. Any setup a constructor would do (initial validator set, temporary genesis owner) is written directly into storage. The generator fails if the artifact reports any immutable references, and recomputes slots from the layout on every run, so adding or reordering state variables cannot silently misplace values.
 
+## M0: Validator contract design
+
+- **Context:** Besu 26.11 reads the validator set by calling `getValidators() returns (address[])` on the contract through its transaction simulator, against the state after the parent block. Besu sorts the result but does not deduplicate it. If the call reverts or cannot be decoded, no node can determine the validator set and the chain halts; an empty set also halts it. A change made in block N takes effect from block N+1.
+- **Options:** (A) a minimal custom contract; (B) OpenZeppelin `Ownable2Step` with `EnumerableSet.AddressSet`; (C) adapting Besu's reference contract, `ConsenSys/validator-smart-contracts`.
+- **Choice:** Option A. Storage is `owner`, `pendingOwner`, `address[] validators` and `mapping(address => uint256) indexPlusOne` (index + 1, so 0 means "not a validator"), giving O(1) membership checks and swap-and-pop removal. Bounds are `constant` (inlined into bytecode, not stored), never `immutable`.
+- **Rules:**
+  - The set always holds between 4 and 32 validators, with no duplicates and no zero address. `getValidators()` never reverts.
+  - Only the owner can add or remove validators or start an ownership transfer.
+  - Ownership transfer is two-step: the owner nominates a pending owner, which must call `acceptOwnership`. Handing ownership to the timelock therefore requires a Safe-scheduled timelock operation, proving the Safe → timelock → contract path works before the temporary genesis owner loses control. A one-step transfer to a wrong address would freeze the validator set.
+  - Ownership cannot be renounced; without an owner the validator set would be frozen.
+  - The temporary genesis owner is a fresh key generated for this purpose only, separate from the validator node keys, the Safe owner keys and the deployer key. Until the handover completes it can change the validator set alone, with no Safe approval and no delay, so the handover to the timelock happens straight after the network starts, before anything else is deployed or run on the chain. Once the timelock has accepted ownership, the key has no authority and is not used again.
+  - The cap of 32 keeps `getValidators()` cheap inside Besu's simulator.
+  - Events are emitted for validator additions and removals and for ownership changes, for auditing and the M5 service.
+- **Not upgradeable:** No proxy. A proxy adds an upgrade key that could replace the validator logic, and with it the rules above, in a single operation. If the contract ever becomes unusable, the recovery path is Besu's genesis `transitions` override of the validator set at a future block, which requires every node operator to stop, update genesis and restart — deliberately manual and network-wide.
+- **Key rotation:** At exactly 4 validators the floor blocks removing first, so rotation is add-then-remove in one timelock batch (`scheduleBatch`/`executeBatch`), which runs both calls in one transaction. The intermediate 5-validator state never reaches a block boundary, so Besu only ever sees the old set and then the new set. The incoming node must be running and synced before the batch executes. At exactly 32 validators the cap blocks adding first, so rotation there is remove-then-add in one batch.
+- **Rejected option B:** Audited building blocks, but genesis bytecode would depend on the OpenZeppelin version, `renounceOwnership` would need overriding, and the set's internal struct layout adds generator complexity without adding guarantees we need.
+- **Rejected option C:** Besu's documented example, but archived (2026-09-14), written for solc 0.8.7 / Byzantium with Truffle, and built around a vote among allowlisted accounts — the model rejected in favour of Safe approval plus timelock.
+- **Tests:**
+  - Unit tests for each function and failure case, including rotation as a timelock batch at 4 validators (add-then-remove) and at 32 validators (remove-then-add).
+  - Invariant tests: the length is always between 4 and 32; no duplicates or zero addresses; `indexPlusOne` always agrees with the array; `getValidators()` never reverts; only the owner changes state.
+- **References:** Besu 26.11.0 source: `ValidatorContractController.java`, `TransactionValidatorProvider.java`, `QbftValidatorsValidationRule.java`; [Besu QBFT configuration](https://docs.besu-eth.org/private-networks/how-to/configure/consensus/qbft); [ConsenSys validator-smart-contracts (archived)](https://github.com/ConsenSys/validator-smart-contracts).
+
 ## M0: Per-transaction gas cap
 
 - **Context:** The QBFT network limits transaction gas independently of its block gas limit.
