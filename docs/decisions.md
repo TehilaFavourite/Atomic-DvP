@@ -19,6 +19,13 @@
 - **Choice:** Read the minimum delay from configuration. Use 60 seconds for the local network and document 24–48 hours for a production-style network.
 - **Consequences:** Local integration tests can exercise the complete schedule/wait/execute lifecycle without making the delay a hard-coded contract assumption. A production-style 24–48 hour window allows participants time to review and cancel a change; it is a governance recommendation, not a production security guarantee. Since the timelock administers itself, changing the delay must also be scheduled and wait out the currently configured delay.
 
+## M0: Solidity dependency pinning
+
+- **Context:** Foundry libraries (starting with `forge-std`) must resolve to the same source on every machine.
+- **Options:** Git submodules installed by `forge install`, or Foundry's Soldeer package manager.
+- **Choice:** Git submodules under `lib/`, each pinned to a release tag. `forge-std` is pinned to `v1.17.0` (`f3dae6e6ee381f25eb6a246f7da9b85c91a68219`).
+- **Consequences and checks:** The repository records each dependency as an exact commit (a gitlink); `foundry.lock` records the tag and commit Foundry installed. Both are committed. After every install, check that `git ls-files -s lib/<dep>` matches the commit in `foundry.lock`: during the `forge-std` install, Foundry 1.8.5 staged the default branch's latest commit while checking out the tag, and the mismatch had to be fixed by re-staging the submodule. Fresh clones need `git clone --recursive` or `git submodule update --init`.
+
 ## M0: Besu image pinning
 
 - **Context:** All four validators must run the same reproducible Besu build.
@@ -31,9 +38,30 @@
 
 - **Context:** The compiler must be current while its emitted opcodes remain supported by the Besu network.
 - **Choice:** Pin Solidity `0.8.38` and explicitly set Foundry's `evm_version` to `osaka`. Solidity 0.8.38's compiler default is Osaka; Foundry 1.8.5's own default is Prague. Besu 26.11 supports Osaka in genesis, so configure the same fork at genesis rather than relying on either tool's default.
+- **Scope:** These settings compile only our own contracts and OpenZeppelin's `TimelockController`. Safe is not compiled by this project (see Safe deployment).
 - **Compatibility check:** Add a check that fails when the configured Foundry EVM target is newer than the fork active in the network genesis configuration.
 - **EIP-7702 consequence:** Prague introduced EIP-7702, which allows an EOA to delegate execution to contract code; Osaka includes it. M1 account permissioning and M2 identity/compliance checks must account for allowlisted EOAs whose delegated code can affect how they act.
 - **References:** [Solidity 0.8.38 release](https://github.com/argotorg/solidity/releases/tag/v0.8.38); [Solidity EVM targets](https://docs.soliditylang.org/en/latest/using-the-compiler.html#setting-the-evm-version-to-target); [Foundry compiler configuration](https://getfoundry.sh/config/reference/solidity-compiler); [Besu genesis items](https://docs.besu-eth.org/public-networks/reference/genesis-items); [EIP-7702](https://eips.ethereum.org/EIPS/eip-7702).
+
+## M0: Optimizer
+
+- **Context:** Foundry disables the Solidity optimizer by default. Later contracts (the M2 ERC-3643 token and the M4 DvP contract) may approach the 24,576-byte contract size limit and the per-transaction gas cap.
+- **Options:** Leave the optimizer off until size forces it, or enable it from the start.
+- **Choice:** Enable the optimizer from the start with `optimizer_runs = 200`.
+- **Consequences:** Tests always run against the same bytecode that is deployed; enabling the optimizer late would mean re-testing different bytecode. Optimized bytecode maps less directly to source lines, which makes low-level debugging harder, and solc's published list of known optimizer bugs must be checked for the pinned compiler.
+
+## M0: Bytecode metadata
+
+- **Context:** By default solc appends a CBOR-encoded metadata section to runtime bytecode. It contains the compiler version and an IPFS hash of the metadata JSON, which includes the compiler settings and the keccak256 hash of every source file used in the build.
+- **Options:** Keep the default metadata (`bytecode_hash = "ipfs"`, `cbor_metadata = true`), or strip it (`bytecode_hash = "none"` and/or `cbor_metadata = false`) so bytecode depends only on the compiled logic.
+- **Choice:** Keep the default metadata.
+- **Consequences:** The validator contract's runtime bytecode, and therefore the genesis block hash, changes whenever any source file in the build changes, including comment-only or whitespace edits, imported library sources, and compiler settings. Nodes with different genesis files cannot join the same chain, so any such change means regenerating genesis and restarting the local network from scratch. In return, the deployed bytecode identifies exactly which sources and settings built it, which allows full source verification of both genesis and later deployments.
+
+## M0: Validator contract in genesis
+
+- **Context:** The QBFT validator contract must exist at block 0, so its code and initial state are placed in the genesis `alloc` instead of being deployed by a transaction.
+- **Choice:** Genesis stores the contract's runtime bytecode and its storage slots directly; no constructor ever runs. Generate the storage entries from the compiler's storage layout (`extra_output = ["storageLayout"]`), never by hand.
+- **Consequences and checks:** The validator contract must not use `immutable` variables, because their values are written into runtime code by the constructor; in genesis they would be zero. Any setup a constructor would do (initial validator set, temporary genesis owner) is written directly into storage. The generator fails if the artifact reports any immutable references, and recomputes slots from the layout on every run, so adding or reordering state variables cannot silently misplace values.
 
 ## M0: Per-transaction gas cap
 
@@ -63,7 +91,7 @@
 
 - **Context:** The validator-management Safe must use identifiable, verifiable official contract code on the private chain.
 - **Options:** A custom multisig implementation or the official Safe contracts.
-- **Choice:** Pin the latest stable official Safe Smart Account release checked for M0, `v1.5.0`. Deploy the official singleton and proxy factory artifacts, then create a Safe proxy with three separate governance owners and a threshold of two.
+- **Choice:** Pin the latest stable official Safe Smart Account release checked for M0, `v1.5.0`. Deploy the official singleton and proxy factory from Safe's published compiled artifacts, then create a Safe proxy with three separate governance owners and a threshold of two. Do not compile Safe with this project's Foundry settings: a different compiler version or settings produce different bytecode, which can never match the published code hashes. The exact source of the published bytecode will be verified at the Safe deployment step.
 - **Verification:** Use the official `safe-deployments` v1.5.0 metadata and code hashes. Record the pinned release/artifact identity, deployed addresses, and transaction hashes. Verify deployed runtime code against the published hashes, and read back the Safe proxy's singleton, owners, and threshold.
 - **Consequences:** The Safe is deployed after network startup, not embedded in genesis. The temporary genesis owner transfers validator-contract ownership to the timelock after the Safe and timelock are configured, then loses its authority.
 - **References:** [Safe Smart Account v1.5.0 release](https://github.com/safe-fndn/safe-smart-account/releases/tag/v1.5.0); [official Safe deployment artifacts](https://github.com/safe-global/safe-deployments/tree/main/src/assets/v1.5.0).

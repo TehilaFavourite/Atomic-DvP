@@ -12,7 +12,8 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 - [ ] Docker Compose with four Besu validators sharing the pinned `hyperledger/besu:26.11.0@sha256:3d6ac036…8808` image.
 - [ ] Genesis: Osaka active, QBFT contract-based validator selection, validator contract address and initial four-validator set in genesis storage, `pertxgaslimit` = `16777216`.
-- [ ] Foundry project: Solidity `0.8.38`, `evm_version = "osaka"`.
+- [x] Foundry project: Solidity `0.8.38`, `evm_version = "osaka"`, optimizer on (200 runs), storage layout in artifacts.
+- [ ] Genesis storage generator: build, read the validator contract's storage layout, write `alloc` code and storage; fail if the artifact has any immutable references.
 
 ## Contracts and deployment
 
@@ -20,7 +21,7 @@ Design rationale for each item is in [decisions.md](decisions.md).
 - [ ] Foundry deployment script (broadcast) for the test contract.
 - [ ] Post-deployment checks: deployed address has code; read back a known value.
 - [ ] Write deployed addresses and chain metadata to a per-network JSON file for M5.
-- [ ] Deploy official Safe v1.5.0 singleton and proxy factory; verify runtime code against `safe-deployments` hashes; create a 2-of-3 Safe; read back singleton, owners, threshold; record addresses and tx hashes.
+- [ ] Deploy official Safe v1.5.0 singleton and proxy factory from Safe's published compiled artifacts (never compiled by this project); verify runtime code against `safe-deployments` hashes; create a 2-of-3 Safe; read back singleton, owners, threshold; record addresses and tx hashes.
 - [ ] Deploy `TimelockController`: Safe as sole proposer and canceller, `EXECUTOR_ROLE` granted to the zero address, timelock as its own admin; setup admin renounces.
 - [ ] Temporary genesis owner transfers validator-contract ownership to the timelock and loses all authority.
 
