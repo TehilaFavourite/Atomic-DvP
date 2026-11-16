@@ -145,8 +145,195 @@ contract ValidatorSetTest is Test {
     }
 
     // ---------------------------------------------------------------------------------------
+    // removeValidator
+    // ---------------------------------------------------------------------------------------
+
+    function test_removeValidator_middleSwapsLastIntoGap() public {
+        address[] memory six = _validatorsUpTo(6);
+        _seed(owner, six);
+        address removed = six[1];
+        address moved = six[5];
+
+        vm.expectEmit(address(set));
+        emit ValidatorSet.ValidatorRemoved(removed);
+        vm.prank(owner);
+        set.removeValidator(removed);
+
+        address[] memory got = set.getValidators();
+        assertEq(got.length, 5);
+        assertEq(got[0], six[0]);
+        assertEq(got[1], moved, "last validator moves into the gap");
+        assertEq(got[2], six[2]);
+        assertEq(got[3], six[3]);
+        assertEq(got[4], six[4]);
+
+        assertEq(_storedIndexPlusOne(moved), 2, "moved validator's slot points at its new index");
+        assertEq(_storedIndexPlusOne(removed), 0, "removed validator's slot is cleared");
+    }
+
+    function test_removeValidator_indexZero() public {
+        address[] memory five = _validatorsUpTo(5);
+        _seed(owner, five);
+
+        vm.prank(owner);
+        set.removeValidator(five[0]);
+
+        address[] memory got = set.getValidators();
+        assertEq(got.length, 4);
+        assertEq(got[0], five[4], "last validator moves to index 0");
+        assertEq(got[1], five[1]);
+        assertEq(got[2], five[2]);
+        assertEq(got[3], five[3]);
+
+        assertEq(_storedIndexPlusOne(five[4]), 1);
+        assertEq(_storedIndexPlusOne(five[0]), 0);
+    }
+
+    function test_removeValidator_lastElementNeedsNoSwap() public {
+        address[] memory five = _validatorsUpTo(5);
+        _seed(owner, five);
+
+        vm.prank(owner);
+        set.removeValidator(five[4]);
+
+        assertEq(set.getValidators(), initial, "the first four are untouched and in order");
+        for (uint256 i = 0; i < 4; ++i) {
+            assertEq(_storedIndexPlusOne(five[i]), i + 1);
+        }
+        assertEq(_storedIndexPlusOne(five[4]), 0);
+    }
+
+    function test_removeValidator_revertsAtMinimum() public {
+        vm.prank(owner);
+        vm.expectRevert(ValidatorSet.AtMinimum.selector);
+        set.removeValidator(initial[0]);
+    }
+
+    function test_removeValidator_revertsForNonValidator() public {
+        _seed(owner, _validatorsUpTo(5));
+        address stranger = makeAddr("not a validator");
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotValidator.selector, stranger));
+        set.removeValidator(stranger);
+    }
+
+    function test_removeValidator_zeroAddressIsNotAValidator() public {
+        _seed(owner, _validatorsUpTo(5));
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotValidator.selector, address(0)));
+        set.removeValidator(address(0));
+    }
+
+    function test_removeValidator_nonValidatorAtMinimumGetsNotValidator() public {
+        address stranger = makeAddr("not a validator");
+
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotValidator.selector, stranger));
+        set.removeValidator(stranger);
+    }
+
+    function test_removeValidator_removedValidatorCanBeAddedAgain() public {
+        address[] memory five = _validatorsUpTo(5);
+        _seed(owner, five);
+
+        vm.startPrank(owner);
+        set.removeValidator(five[0]);
+        set.addValidator(five[0]);
+        vm.stopPrank();
+
+        address[] memory got = set.getValidators();
+        assertEq(got.length, 5);
+        assertEq(got[0], five[4], "v5 moved into index 0 on removal");
+        assertEq(got[4], five[0]);
+        assertEq(_storedIndexPlusOne(five[4]), 1, "v5's slot must follow it to index 0");
+        assertEq(_storedIndexPlusOne(five[0]), 5);
+    }
+
+    function testFuzz_removeValidator_revertsForNonOwner(address caller, uint256 which) public {
+        vm.assume(caller != owner);
+        _seed(owner, _validatorsUpTo(5));
+        address target = initial[bound(which, 0, initial.length - 1)];
+
+        vm.prank(caller);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotOwner.selector, caller));
+        set.removeValidator(target);
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Rotation (two separate calls; batch atomicity is covered by a timelock integration test)
+    // ---------------------------------------------------------------------------------------
+
+    function test_rotation_atMinimumRemoveFirstReverts() public {
+        vm.prank(owner);
+        vm.expectRevert(ValidatorSet.AtMinimum.selector);
+        set.removeValidator(initial[0]);
+    }
+
+    function test_rotation_atMinimumAddThenRemove() public {
+        address incoming = makeAddr("incoming");
+        address outgoing = initial[0];
+
+        vm.startPrank(owner);
+        set.addValidator(incoming);
+        set.removeValidator(outgoing);
+        vm.stopPrank();
+
+        address[] memory got = set.getValidators();
+        assertEq(got.length, 4);
+        assertEq(got[0], incoming, "incoming was last, so it moves into outgoing's slot");
+        assertEq(got[1], initial[1]);
+        assertEq(got[2], initial[2]);
+        assertEq(got[3], initial[3]);
+        assertEq(_storedIndexPlusOne(incoming), 1);
+        assertEq(_storedIndexPlusOne(outgoing), 0);
+    }
+
+    function test_rotation_atMaximumAddFirstReverts() public {
+        _seed(owner, _validatorsUpTo(32));
+
+        vm.prank(owner);
+        vm.expectRevert(ValidatorSet.AtMaximum.selector);
+        set.addValidator(makeAddr("incoming"));
+    }
+
+    function test_rotation_atMaximumRemoveThenAdd() public {
+        address[] memory full = _validatorsUpTo(32);
+        _seed(owner, full);
+        address incoming = makeAddr("incoming");
+        address outgoing = full[10];
+
+        vm.startPrank(owner);
+        set.removeValidator(outgoing);
+        set.addValidator(incoming);
+        vm.stopPrank();
+
+        address[] memory got = set.getValidators();
+        assertEq(got.length, 32);
+        assertEq(got[10], full[31], "last moved into the gap");
+        assertEq(got[31], incoming, "incoming appended at the end");
+        assertEq(_storedIndexPlusOne(full[31]), 11);
+        assertEq(_storedIndexPlusOne(incoming), 32);
+        assertEq(_storedIndexPlusOne(outgoing), 0);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------------------
+
+    /// @dev validator1 .. validatorN, matching the names used in `setUp`.
+    function _validatorsUpTo(uint256 n) internal returns (address[] memory validators) {
+        validators = new address[](n);
+        for (uint256 i = 0; i < n; ++i) {
+            validators[i] = makeAddr(string.concat("validator", vm.toString(i + 1)));
+        }
+    }
+
+    /// @dev Reads `_indexPlusOne[v]` straight from its storage slot.
+    function _storedIndexPlusOne(address v) internal view returns (uint256) {
+        return uint256(vm.load(address(set), keccak256(abi.encode(v, INDEX_PLUS_ONE_SLOT))));
+    }
 
     /// @dev Writes owner and validators into storage the way the genesis generator will.
     function _seed(address owner_, address[] memory validators) internal {

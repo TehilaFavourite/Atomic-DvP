@@ -90,6 +90,30 @@ contract ValidatorSet {
         emit ValidatorAdded(validator);
     }
 
+    /// @notice Removes `validator` from the set. Takes effect from the block after the one that
+    ///         includes this call.
+    /// @dev Swap-and-pop: the last validator moves into the removed validator's position, so the
+    ///      order of `getValidators()` changes. Besu sorts the list, so order does not matter.
+    /// @param validator Account address of the validator to remove.
+    function removeValidator(address validator) external onlyOwner {
+        uint256 indexPlusOne = _indexPlusOne[validator];
+        if (indexPlusOne == 0) revert NotValidator(validator);
+        uint256 length = _validators.length;
+        if (length <= MIN_VALIDATORS) revert AtMinimum();
+
+        uint256 index = indexPlusOne - 1;
+        uint256 lastIndex = length - 1;
+        if (index != lastIndex) {
+            address last = _validators[lastIndex];
+            _validators[index] = last;
+            _indexPlusOne[last] = indexPlusOne;
+        }
+        _validators.pop();
+        delete _indexPlusOne[validator];
+
+        emit ValidatorRemoved(validator);
+    }
+
     /// @dev Reverts with `NotOwner` unless the caller is the owner.
     function _checkOwner() private view {
         if (msg.sender != owner) revert NotOwner(msg.sender);
