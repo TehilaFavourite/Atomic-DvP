@@ -8,7 +8,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | --- | --- |
 | 1. ValidatorSet | Done |
 | 2. M2 identity registry, compliance, bond | Done |
-| 3. M3 tokenised deposit | Not started |
+| 3. M3 tokenised deposit | Done |
 | 4. M4 DvP | Not started |
 | 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Not started |
 | 6. M1 permissioning | Not started |
@@ -97,3 +97,36 @@ Written during build mode so I can learn and defend the code afterwards. One sec
    Model answer: no, it is what the standard specifies. The rule protects who may hold the security, and the sender was verified when they received it. Checking the sender would trap investors whose KYC lapsed, with no way to exit. When a holder must be stopped, for example for sanctions, the agent freezes the wallet, and that blocks both sending and receiving.
 3. **What can a compromised agent key do, and what limits the damage?**
    Model answer: a token agent can mint, burn, freeze, pause and force-transfer, so it can take any holder's bonds, but only to a wallet the registry verifies. A KYC agent can verify any wallet. Governance, which is a separate key behind a Safe and timelock, can dismiss the agent with `removeAgent`, and every action emits an event. I did not build per-agent permissions or limits, and I list that as a known limitation.
+
+---
+
+## Step 3 (M3): tokenised deposit
+
+### What was built
+
+- `src/cash/TokenisedDeposit.sol`: ERC-20 from scratch with an allowlist. Issuers (the agents of `AgentRole`) approve accounts, mint and burn. Two decimals, so amounts are in pence.
+- `test/cash/TokenisedDeposit.t.sol` (23 tests) and `test/invariant/TokenisedDeposit.invariant.t.sol` (4 invariants).
+
+### Things to understand
+
+1. **Both sides of a transfer must be approved (`TokenisedDeposit._transfer`).** The bond checks only the receiver. The cash token checks sender and receiver, because it is the bank's liability to its own customers.
+2. **The spender is not checked (`transferFrom`).** The DvP contract moves cash from buyer to seller without holding it, so it does not need to be a bank customer.
+3. **Issuers are replaceable agents.** Nothing is tied to one issuer key. `test_issuerKeyLost_governanceAppointsReplacement` and `test_issuerKeyStolen_dismissedIssuerIsPowerlessAndMintIsReversible` show both recovery paths.
+4. **`burn` works on any account, approved or not.** That is how an off-boarded customer's balance is paid out and removed, and how a fraudulent mint is reversed.
+5. **Supply invariant.** `totalSupply` equals minted minus burned and equals the sum of balances (`invariant_supplyIsConservedAndEqualsSumOfBalances`). M6 reuses this across the DvP contract.
+
+### What would break if done differently
+
+- If the issuer were also the owner, losing that one key would freeze minting, burning and onboarding for ever.
+- If `mint` did not check the allowlist, cash could be created in an account that can never move it.
+- If the spender had to be approved, the DvP contract would have to be onboarded as a bank customer, and the allowlist would no longer mean "customers".
+- If only the receiver were checked, an off-boarded account could still pay others.
+
+### Interview questions
+
+1. **What happens if the issuer key is lost? And if it is stolen?**
+   Model answer: lost: governance removes the old issuer and appoints a new one, and nothing else changes, because no state is tied to the key. Stolen: the thief can approve accounts and mint without limit until governance dismisses the key. After that a new issuer can off-board the thief's accounts and burn the fake balance. What cannot be undone is cash the thief already spent with honest parties. There is no mint cap or rate limit, which I list as a limitation.
+2. **Why does the cash token check the sender when the bond token does not?**
+   Model answer: they protect different things. The bond rule is about who may hold a security, and a holder must always be able to exit. The deposit is a bank's liability to known customers, so an off-boarded account should not be able to pay or be paid. Its balance is settled off-chain and burned.
+3. **How is this different from a stablecoin like USDC?**
+   Model answer: USDC is a bearer-style token with a blocklist: anyone can hold it unless blocked. This is an allowlist: nobody can hold it unless approved. It models a commercial bank deposit, a claim on one bank by its own customers, so it is not fungible with another bank's token.

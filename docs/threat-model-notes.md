@@ -15,3 +15,9 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - `transfer` checks only the receiver's identity (as ERC-3643 specifies), so a holder whose verification lapsed or was deleted can still sell to a verified investor. Freezing the wallet is the control that stops that.
 - EIP-7702: a verified EOA can delegate to code. It cannot send bonds to unverified wallets, but it can act as a wrapper that gives third parties economic exposure.
 - The holding limit is per wallet, not per investor.
+
+## Tokenised deposit (from M3)
+
+- A stolen issuer key can approve any account and mint without limit until governance dismisses it. There is no mint cap, rate limit or second approval. Newly minted cash could be used to buy bonds through DvP before the key is dismissed; those settlements are final on-chain.
+- An issuer can burn from any account. That is the bank correcting its own ledger, but it means holders trust the issuer not to do it wrongly.
+- Removing an account from the allowlist freezes its balance in place.
