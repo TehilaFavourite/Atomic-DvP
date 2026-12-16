@@ -9,7 +9,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 1. ValidatorSet | Done |
 | 2. M2 identity registry, compliance, bond | Done |
 | 3. M3 tokenised deposit | Done |
-| 4. M4 DvP | Not started |
+| 4. M4 DvP | Done |
 | 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Not started |
 | 6. M1 permissioning | Not started |
 | 7. M6 invariants and faults | Not started |
@@ -130,3 +130,57 @@ Written during build mode so I can learn and defend the code afterwards. One sec
    Model answer: they protect different things. The bond rule is about who may hold a security, and a holder must always be able to exit. The deposit is a bank's liability to known customers, so an off-boarded account should not be able to pay or be paid. Its balance is settled off-chain and burned.
 3. **How is this different from a stablecoin like USDC?**
    Model answer: USDC is a bearer-style token with a blocklist: anyone can hold it unless blocked. This is an allowlist: nobody can hold it unless approved. It models a commercial bank deposit, a claim on one bank by its own customers, so it is not fungible with another bank's token.
+
+---
+
+## Step 4 (M4): DvP contract
+
+### What was built
+
+- `src/dvp/DvP.sol`: the settlement contract. States: `None`, `Proposed`, `Affirmed`, `Settled`, `Cancelled`, `Expired`. Functions: `propose`, `affirm`, `settle`, `cancel`, `expire`, and the views `getInstruction` and `stateOf`.
+- `test/dvp/DvP.t.sol`: 26 lifecycle and access tests.
+- `test/dvp/DvP.failures.t.sol`: 30 named failure tests, grouped by the M4 cases: `test_expiry_*`, `test_insufficientCash_*`, `test_complianceAtSettlement_*`, `test_doubleSettlement_*`, `test_cancelAfterAffirming_*`, plus `test_tokenReturnsFalse_*`.
+- `test/invariant/DvP.invariant.t.sol`: 5 invariants over random lifecycles with disturbances.
+
+### The state machine
+
+```
+None --propose--> Proposed --both affirm--> Affirmed --settle--> Settled
+                     |                         |
+                     +--cancel--> Cancelled <--+
+                     +--expire--> Expired   <--+
+```
+
+`Settled`, `Cancelled` and `Expired` are final. An id can never be reused.
+
+### Things to understand
+
+1. **Atomicity comes from one transaction, not from clever code (`DvP.settle`).** `settle` calls `bond.transferFrom` and then `cash.transferFrom`. If the cash leg fails, the `revert` undoes everything in the transaction, including the bond leg that already ran and the `Settled` state write. `test_insufficientCash_settleRevertsAndBondLegIsRolledBack` shows this.
+2. **No escrow.** The contract never holds bonds or cash. Parties approve it, and it pulls at settlement. That is why it needs no identity and no bank approval (`test_settle_dvpContractNeedsNoIdentityOrAllowlistEntry`), and why cancel and expiry have nothing to refund. The cost: nothing is reserved, so a party can affirm and then fail to deliver.
+3. **Compliance is checked at settlement time, by the tokens.** DvP has no compliance logic. The bond's `_checkedTransfer` and the cash token's `_transfer` run inside `settle`, against the state at that moment. If the buyer's KYC lapsed after affirming, the bond leg reverts with `NotVerified`, wrapped as `BondLegFailed(id, reason)`.
+4. **State is written before the token calls.** `ins.state = State.Settled` comes before either `transferFrom`. A second or re-entrant `settle` hits `WrongState` (`test_doubleSettlement_reentrantSettleFromTokenReverts`). On failure the revert restores `Affirmed`, so the instruction can be retried.
+5. **Expiry needs no transaction.** `affirm` and `settle` check `block.timestamp >= expiry` themselves. `expire()` only records the fact. `stateOf()` reports the effective state; `getInstruction().state` reports the stored one.
+
+Also know: the id is chosen by the proposer and unique for ever (`InstructionExists`), which is what makes the off-chain service's retries safe. Operators can only propose.
+
+### What would break if done differently
+
+- If the legs were two separate transactions, a failure between them would leave the buyer with bonds and the seller without cash. That is principal risk, the thing DvP exists to remove.
+- If a leg failure were caught and recorded as a `Failed` state without reverting, the bond leg that already succeeded would stay moved.
+- If `Settled` were written after the token calls, a token that calls back into `settle` could move the legs twice.
+- If the tokens' `transferFrom` checked the spender, the DvP contract would need to be a verified investor and a bank customer.
+- If ids could be reused after cancel or expiry, a retried `propose` from the service could bring back a trade the parties had withdrawn from.
+- If only `expire()` enforced expiry, an instruction would stay settleable until someone bothered to call it.
+
+### How the invariants work
+
+The handler (`DvPHandler`) never transfers, mints or burns, so the only way balances can change is through `settle`. On each successful settle it adds the instruction's amounts to its own ledger. `invariant_bothLegsMoveTogetherOrNotAtAll` compares every party's real bond and cash balance with that ledger. A leg that moved alone, or anything that moved without a successful settle, shows up as a mismatch. I mutation-checked it: swallowing the cash-leg failure makes it fail, and removing the expiry check makes `invariant_expiredInstructionNeverSettles` fail.
+
+### Interview questions
+
+1. **How do you guarantee both legs settle or neither does?**
+   Model answer: both transfers happen inside one EVM transaction, in `DvP.settle`. A transaction either commits all its state changes or none. If either `transferFrom` fails I revert, so the other leg and the state change are undone. I did not need escrow or hash locks, because both tokens are on the same chain. I test it with a case where the bond leg succeeds and the cash leg fails, and with an invariant that compares balances against a ledger of settled instructions.
+2. **Why no escrow? What do you give up?**
+   Model answer: with escrow the contract would hold regulated assets, so it would need an identity in the registry and a bank approval, and I would need refund paths for cancel and expiry. With allowances the contract holds nothing and the tokens check compliance against the real buyer and seller at settlement. What I give up is certainty of delivery: a party can affirm and then spend the balance or remove the allowance, so settlement can fail. Affirmation is consent, not a reservation. For guaranteed delivery I would add escrow or balance locking in the tokens.
+3. **What stops a settlement happening twice?**
+   Model answer: three things. The state check, `Affirmed` only, with `Settled` written before any external call, so a second or re-entrant call reverts with `WrongState`. Ids that can never be reused, so the same trade cannot be proposed again. And off-chain the service derives the id from the matched orders, so a restart that resubmits lands on the same id. An invariant checks that no id ever settles more than once.

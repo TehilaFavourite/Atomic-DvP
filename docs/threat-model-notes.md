@@ -21,3 +21,12 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - A stolen issuer key can approve any account and mint without limit until governance dismisses it. There is no mint cap, rate limit or second approval. Newly minted cash could be used to buy bonds through DvP before the key is dismissed; those settlements are final on-chain.
 - An issuer can burn from any account. That is the bank correcting its own ledger, but it means holders trust the issuer not to do it wrongly.
 - Removing an account from the allowlist freezes its balance in place.
+
+## DvP (from M4)
+
+- No escrow: a party can affirm and then spend its balance, remove its allowance or cancel. The counterparty loses nothing but the trade; there is no penalty for failing to deliver.
+- Parties give the DvP contract a standing allowance. It is only ever used for instructions that party has affirmed, and the tokens are fixed at deployment, but a bug in DvP would expose every approved balance. Approving exact amounts per trade limits that.
+- Anyone can call `settle` on an affirmed instruction. The caller chooses only the timing, within the window both parties agreed to.
+- A compromised operator can only create proposals (spam). It cannot affirm, settle anything unaffirmed, cancel or move assets.
+- Bond agents, KYC agents, cash issuers and compliance governance can each block a settlement (freeze, pause, remove identity, remove from allowlist, change rules). That is intended, but it means those keys can deny service.
+- `block.timestamp` decides expiry. A QBFT proposer can shift the timestamp by a few seconds, enough to settle or block an instruction right at its expiry.
