@@ -117,9 +117,8 @@ contract DvPFailuresTest is DvPFixture {
         vm.prank(issuer);
         cash.burn(bob, BOB_CASH - CASH_AMOUNT + 1); // one penny short
 
-        bytes memory inner = abi.encodeWithSelector(
-            TokenisedDeposit.InsufficientBalance.selector, bob, CASH_AMOUNT - 1, CASH_AMOUNT
-        );
+        bytes memory inner =
+            abi.encodeWithSelector(TokenisedDeposit.InsufficientBalance.selector, bob, CASH_AMOUNT - 1, CASH_AMOUNT);
         vm.expectRevert(abi.encodeWithSelector(DvP.CashLegFailed.selector, ID, inner));
         dvp.settle(ID);
 
@@ -214,8 +213,7 @@ contract DvPFailuresTest is DvPFixture {
         vm.prank(governance);
         compliance.setCountryBlocked(GB, true);
 
-        bytes memory inner =
-            abi.encodeWithSelector(BondToken.ComplianceRejected.selector, alice, bob, BOND_AMOUNT);
+        bytes memory inner = abi.encodeWithSelector(BondToken.ComplianceRejected.selector, alice, bob, BOND_AMOUNT);
         vm.expectRevert(abi.encodeWithSelector(DvP.BondLegFailed.selector, ID, inner));
         dvp.settle(ID);
         _assertStillAffirmedAndNothingMoved();
@@ -226,8 +224,7 @@ contract DvPFailuresTest is DvPFixture {
         vm.prank(governance);
         compliance.setMaxBalance(BOND_AMOUNT - 1);
 
-        bytes memory inner =
-            abi.encodeWithSelector(BondToken.ComplianceRejected.selector, alice, bob, BOND_AMOUNT);
+        bytes memory inner = abi.encodeWithSelector(BondToken.ComplianceRejected.selector, alice, bob, BOND_AMOUNT);
         vm.expectRevert(abi.encodeWithSelector(DvP.BondLegFailed.selector, ID, inner));
         dvp.settle(ID);
         _assertStillAffirmedAndNothingMoved();

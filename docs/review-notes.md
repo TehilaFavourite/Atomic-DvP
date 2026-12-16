@@ -10,7 +10,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 2. M2 identity registry, compliance, bond | Done |
 | 3. M3 tokenised deposit | Done |
 | 4. M4 DvP | Done |
-| 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Not started |
+| 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Done |
 | 6. M1 permissioning | Not started |
 | 7. M6 invariants and faults | Not started |
 | 8. M5 Rust service | Not started |
@@ -184,3 +184,60 @@ The handler (`DvPHandler`) never transfers, mints or burns, so the only way bala
    Model answer: with escrow the contract would hold regulated assets, so it would need an identity in the registry and a bank approval, and I would need refund paths for cancel and expiry. With allowances the contract holds nothing and the tokens check compliance against the real buyer and seller at settlement. What I give up is certainty of delivery: a party can affirm and then spend the balance or remove the allowance, so settlement can fail. Affirmation is consent, not a reservation. For guaranteed delivery I would add escrow or balance locking in the tokens.
 3. **What stops a settlement happening twice?**
    Model answer: three things. The state check, `Affirmed` only, with `Settled` written before any external call, so a second or re-entrant call reverts with `WrongState`. Ids that can never be reused, so the same trade cannot be proposed again. And off-chain the service derives the id from the matched orders, so a restart that resubmits lands on the same id. An invariant checks that no id ever settles more than once.
+
+---
+
+## Step 5 (M0, rest): genesis, network, Safe, timelock, handover, fifth validator
+
+### What was built
+
+- `scripts/gen-governance-keys.sh`: genesis owner, three Safe owners and deployer, as encrypted keystores.
+- `scripts/gen-genesis.sh`: writes `network/genesis.json` from the compiled `ValidatorSet` and its storage layout.
+- `scripts/check-network.sh`: 45 first-start checks (health, chain ID, peers, discovery off, key permissions, genesis hash, block production, validator contract state, EVM target).
+- `scripts/fetch-safe-artifacts.sh` and `scripts/deploy-governance.sh`: verified Safe v1.5.0, a 2-of-3 Safe, the `TimelockController` (`script/DeployTimelock.s.sol`), and the ownership handover.
+- `scripts/integration-validator5.sh`: starts node5, adds it as a validator through Safe and timelock, checks it proposes a block, removes it.
+- `scripts/deploy-probe.sh` with `script/DeployProbe.s.sol`: the test-contract deployment with read-back checks.
+- `test/governance/TimelockValidatorSet.t.sol`: 23 tests with the real OpenZeppelin timelock owning `ValidatorSet`.
+- `UPGRADING.md`, `network/config/local.json`, the `node5` service in `compose.yaml`.
+
+### How to run it
+
+```sh
+scripts/gen-node-keys.sh && scripts/gen-static-nodes.sh   # once
+scripts/gen-governance-keys.sh                            # once
+scripts/gen-genesis.sh
+docker compose up -d
+scripts/check-network.sh
+scripts/deploy-governance.sh        # about 90 s: includes the 60 s timelock delay
+scripts/integration-validator5.sh   # about 3 min: two timelock delays
+```
+
+To start again from an empty chain: `docker compose --profile node5 down -v`, then from `gen-genesis.sh`.
+
+### Things to understand
+
+1. **Why 4 validators tolerate 1 fault.** QBFT needs more than two thirds of validators to agree: with n = 3f + 1, the quorum is 2f + 1. For n = 4 that is 3, so one node can be down or lying. For n = 5 the quorum is 4, so still only one fault. That is why the fifth node must be synced *before* it is added (`require_node5_synced` in `scripts/integration-validator5.sh`): from the next block it counts towards the quorum whether or not it is online.
+2. **The validator contract has no constructor run (`scripts/gen-genesis.sh`).** Genesis holds its runtime bytecode and its storage directly. The script computes slots from the compiler's storage layout: the owner in its slot, the array length in the array's slot, element `i` at `keccak256(slot) + i`, and `indexPlusOne[v]` at `keccak256(abi.encode(v, slot))`. An `immutable` would be zero, because immutables are written into the code by the constructor, so the script refuses any.
+3. **The governance path (`scripts/deploy-governance.sh`).** Safe (2 of 3 signatures) calls `timelock.schedule(...)`. After the delay, anyone calls `timelock.execute(...)` with exactly the same target, calldata, predecessor and salt. The operation id is the hash of those, so changed calldata is a different, unscheduled operation.
+4. **The handover proves the path before the old key loses power.** The genesis owner only *nominates* the timelock. The timelock becomes owner by executing `acceptOwnership()`, which had to be scheduled by the Safe and wait out the delay. If any part of Safe → timelock → contract were broken, ownership would stay with the genesis owner.
+5. **Safe is deployed, not compiled.** The bytecode comes from Safe's published npm package, pinned by sha512, and its hash must equal the `codeHash` in `safe-deployments` both before and after deployment.
+
+Also know: free gas (`zeroBaseFee` plus `--min-gas-price=0`), discovery off with static peers, and that Osaka at genesis was confirmed by running it, because the docs do not show it for QBFT.
+
+### What would break if done differently
+
+- Hand-written storage slots would silently break if a state variable were added or reordered: Besu would read an empty or wrong validator list at block 0 and the chain would never start.
+- If `getValidators()` returned a duplicate, Besu would not deduplicate it; the quorum maths would be wrong.
+- Adding the fifth validator before its node is synced leaves 4 of 5 online with a quorum of 4: one more failure halts the chain.
+- A one-step ownership transfer to a mistyped timelock address would freeze the validator set for ever.
+- Compiling Safe ourselves would give different bytecode, and there would be nothing published to compare it with.
+- Changing the image in `compose.yaml` and running `up -d` restarts all four validators at once and halts the chain (see `UPGRADING.md`).
+
+### Interview questions
+
+1. **Why does a 4-validator QBFT network tolerate one faulty node, and what changes with 5?**
+   Model answer: BFT consensus needs n >= 3f + 1 validators to tolerate f Byzantine faults, and a quorum of 2f + 1. With 4, f is 1 and the quorum is 3. With 5, the quorum rises to 4, so f is still 1; you need 7 to tolerate 2. Adding a fifth validator adds no fault tolerance and, if that node is offline, uses up the one fault the network had. So my script proves node5 is synced before the add executes.
+2. **How do you add a validator, and what stops one compromised key from doing it?**
+   Model answer: validators are read from a contract, `ValidatorSet`, owned by a timelock. A 2-of-3 Safe is the only account that can schedule a timelock operation, so one key is not enough; my deployment script shows a one-signature transaction is rejected with Safe's GS020. After the delay anyone can execute, but only the exact call that was scheduled. The Safe can cancel during the delay. Locally the delay is 60 seconds; in production I would use 24 to 48 hours.
+3. **Why put the validator contract in genesis, and what does that cost you?**
+   Model answer: Besu needs the validator set to produce block 1, so the contract must exist at block 0; it cannot be deployed by a transaction. The cost is that no constructor runs. I write the storage directly, generated from the compiler's storage layout, and I cannot use immutables. The contract's metadata hash is part of the bytecode, so any source change gives a different genesis hash, which means a new chain. I accepted that for a local network because the bytecode then identifies its exact source.

@@ -133,14 +133,9 @@ contract DvP is AgentRole {
     /// @param bondAmount Number of bonds.
     /// @param cashAmount Cash in minor units.
     /// @param expiry Unix time from which the instruction can no longer be affirmed or settled.
-    function propose(
-        bytes32 id,
-        address seller,
-        address buyer,
-        uint256 bondAmount,
-        uint256 cashAmount,
-        uint64 expiry
-    ) external {
+    function propose(bytes32 id, address seller, address buyer, uint256 bondAmount, uint256 cashAmount, uint64 expiry)
+        external
+    {
         if (msg.sender != seller && msg.sender != buyer && !isAgent[msg.sender]) {
             revert NotPartyOrOperator(msg.sender);
         }

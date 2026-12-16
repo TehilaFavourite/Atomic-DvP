@@ -30,3 +30,13 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - A compromised operator can only create proposals (spam). It cannot affirm, settle anything unaffirmed, cancel or move assets.
 - Bond agents, KYC agents, cash issuers and compliance governance can each block a settlement (freeze, pause, remove identity, remove from allowlist, change rules). That is intended, but it means those keys can deny service.
 - `block.timestamp` decides expiry. A QBFT proposer can shift the timestamp by a few seconds, enough to settle or block an instruction right at its expiry.
+
+## Governance and network setup (from M0)
+
+- Until `scripts/deploy-governance.sh` finishes, the temporary genesis owner key alone controls the validator set, with no approval and no delay. After the handover its calls revert (tested on the live network).
+- The Safe needs 2 of 3 owner keys. One stolen key can do nothing; two can schedule any validator change, and the 60 s local delay gives almost no time to cancel. Production would use 24 to 48 hours and monitoring of `CallScheduled` events.
+- The executor role is open. Anyone who can transact can execute a ready operation, but cannot change its target or calldata.
+- The timelock deployer is admin for one transaction before renouncing.
+- Governance keystores sit beside their password file on the local machine.
+- Free gas: there is no fee to price out spam. Account permissioning (M1) and the per-transaction gas cap are the controls.
+- Safe artifacts are fetched from npm. A compromised registry is caught by the pinned sha512 and by the code-hash check against `safe-deployments`, but both pins were taken from npm on the same day; an independent check would compare the code hash with the canonical Safe deployment on a public chain.

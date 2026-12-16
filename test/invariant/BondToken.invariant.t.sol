@@ -119,7 +119,8 @@ contract BondHandler is Test {
     function register(uint256 who, uint16 country, uint256 lifetime) external {
         lifetime = bound(lifetime, 1, 30 days);
         vm.prank(kycAgent);
-        try registry.registerIdentity(_w(who), uint16(bound(country, 1, 3)), uint64(block.timestamp + lifetime)) {} catch {}
+        try registry.registerIdentity(_w(who), uint16(bound(country, 1, 3)), uint64(block.timestamp + lifetime)) {}
+            catch {}
     }
 
     function deregister(uint256 who) external {

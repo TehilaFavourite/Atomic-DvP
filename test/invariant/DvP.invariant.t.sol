@@ -112,7 +112,8 @@ contract DvPHandler is Test {
             bound(bondAmt, 0, 40),
             bound(cashAmt, 0, 20_000_00),
             uint64(block.timestamp + bound(life, 0, 3 days))
-        ) {} catch {}
+        ) {}
+            catch {}
     }
 
     function affirm(uint256 idSeed, uint256 who) external checkTransitions {
@@ -283,12 +284,8 @@ contract DvPInvariantTest is DvPFixture {
     function invariant_bothLegsMoveTogetherOrNotAtAll() public view {
         for (uint256 i = 0; i < parties.length; ++i) {
             address p = parties[i];
-            assertEq(
-                int256(bond.balanceOf(p)), int256(initialBond[p]) + handler.expectedBondDelta(p), "bond ledger"
-            );
-            assertEq(
-                int256(cash.balanceOf(p)), int256(initialCash[p]) + handler.expectedCashDelta(p), "cash ledger"
-            );
+            assertEq(int256(bond.balanceOf(p)), int256(initialBond[p]) + handler.expectedBondDelta(p), "bond ledger");
+            assertEq(int256(cash.balanceOf(p)), int256(initialCash[p]) + handler.expectedCashDelta(p), "cash ledger");
         }
     }
 

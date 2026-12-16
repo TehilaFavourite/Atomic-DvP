@@ -14,3 +14,15 @@ key.priv
 
 # macOS
 .DS_Store
+
+# Governance and deployer keystores for the local network
+network/keys/
+
+# Generated from the compiled ValidatorSet and the local keys; see scripts/gen-genesis.sh
+network/genesis.json
+
+# Verified download cache of the official Safe artifacts; see scripts/fetch-safe-artifacts.sh
+network/safe-artifacts/
+
+# Addresses deployed to the disposable local network
+deployments/local.json

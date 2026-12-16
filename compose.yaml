@@ -26,6 +26,8 @@ x-besu-node: &besu-node
     BESU_RPC_HTTP_API: ETH,NET,WEB3
     BESU_HOST_ALLOWLIST: localhost,127.0.0.1
     BESU_RPC_HTTP_CORS_ORIGINS: none
+    # Free gas: genesis sets zeroBaseFee, and validators accept a gas price of 0.
+    BESU_MIN_GAS_PRICE: "0"
   healthcheck:
     test:
       - CMD
@@ -103,6 +105,28 @@ services:
     ports:
       - "127.0.0.1:8548:8545"
 
+  # Fifth node for the add/remove-validator integration run. Behind a profile, so a plain
+  # `docker compose up` starts only the four genesis validators:
+  #   docker compose --profile node5 up -d node5
+  # It mounts the same static-nodes file (nodes 1-4) and dials them; they accept the inbound
+  # connection without listing node5 themselves.
+  node5:
+    <<: *besu-node
+    profiles: ["node5"]
+    volumes:
+      - ./network/genesis.json:/opt/besu/config/genesis.json:ro
+      - ./network/static-nodes.json:/opt/besu/config/static-nodes.json:ro
+      - ./network/nodes/node5/key:/run/besu-secrets/key:ro
+      - node5-data:/opt/besu/data
+    environment:
+      <<: *besu-common-env
+      BESU_P2P_HOST: 172.30.10.15
+    networks:
+      besu:
+        ipv4_address: 172.30.10.15
+    ports:
+      - "127.0.0.1:8549:8545"
+
 networks:
   besu:
     ipam:
@@ -114,3 +138,4 @@ volumes:
   node2-data:
   node3-data:
   node4-data:
+  node5-data:
