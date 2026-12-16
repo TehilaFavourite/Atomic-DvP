@@ -14,7 +14,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 6. M1 permissioning | Done |
 | 7. M6 invariants and faults | Done |
 | 8. M5 Rust service | Done |
-| 9. M7 threat model and write-up | Not started |
+| 9. M7 threat model and write-up | Done |
 
 ---
 
@@ -351,3 +351,37 @@ Invariant suites in the repo: `ValidatorSet` (5), `BondToken` (4), `TokenisedDep
    Model answer: every fact the service needs is already on-chain, and the chain is the one place that cannot disagree with itself. A database would be a second source of truth to keep consistent across crashes. The cost is that matching must be deterministic from its inputs, and my orders file must be append-only: if earlier orders are edited, pairs can re-match under new ids. A production version would persist fills or consume an append-only order log.
 3. **What can an attacker do with the service's key?**
    Model answer: propose instructions. That is spam. They cannot affirm for a party, so nothing settles without both parties' own transactions, and `settle` is open to anyone already. They could also occupy the id of an expected trade with wrong terms; the service detects that and refuses to act, so the damage is a blocked trade. Compare that with a design where the service holds custody or can affirm: then the key would be worth the whole book.
+
+---
+
+## Step 9 (M7): threat model and write-up
+
+### What was built
+
+- `docs/threat-model.md`: a STRIDE table for each of four scenarios (compromised validator, compromised issuer key, compromised settlement service, malicious participant), a governance section, and ten residual risks in order of seriousness. Each control is marked **tested** (with the test or script name) or **by design**.
+- `README.md`: the project write-up: problem, design, rejected alternatives, testing, known limitations, how to run it.
+- `docs/threat-model-notes.md` is kept as the raw notes the model was built from.
+
+### Things to understand
+
+1. **STRIDE is six questions asked of each attacker.** Spoofing (pretend to be someone), Tampering (change something), Repudiation (deny having done it), Information disclosure (read what they should not), Denial of service (stop it working), Elevation of privilege (gain powers they were not given). The value is in being forced to answer all six, including the dull ones.
+2. **The key hierarchy decides the blast radius.** Operator key: spam only. Validator key: delay and censorship in its own blocks. KYC or bond agent: serious, but each is limited without the other. Cash issuer: unlimited minting. Two Safe owners: everything. Be able to rank them and say why.
+3. **Principal risk versus settlement risk.** The design removes principal risk (losing the asset) completely: `DvP.settle` moves both legs or reverts. It does not remove settlement risk (the trade not happening): with no escrow a party can walk away after affirming.
+4. **One fault, not two.** Four QBFT validators tolerate one faulty validator. Two offline halt the chain; two malicious can break safety. The threat model says so instead of claiming "Byzantine fault tolerant" without a number.
+5. **The timelock cuts both ways.** It gives time to stop a bad governance action, and it delays the response to a stolen agent key by the same amount. The honest answer for production is a narrow fast path, such as a guardian that can only pause.
+
+### What would break if done differently
+
+- If the service could affirm, or held custody, a stolen service key would be worth the whole order book instead of spam.
+- If KYC and bond-agent powers were one key, that key alone could verify a wallet and force-transfer every bond into it.
+- If asset safety relied on the account allowlist, the EIP-7702 finding and the "not re-checked on imported blocks" gap would be asset-loss bugs. They are not, because every contract checks `msg.sender`, the registry and its own allowlist itself.
+- A threat model that lists only mitigations reads as a sales document. The residual-risk list is what makes it credible.
+
+### Interview questions
+
+1. **What is the worst single key to lose in your system, and what would you change?**
+   Model answer: the cash issuer. It can approve any account and mint without limit, and cash it mints can buy bonds in settlements that are final. Governance can dismiss it, but only after the timelock delay. I would split the role (allowlist, mint and burn as separate keys), add a per-period mint cap enforced in the contract, require a second approval above a threshold, and add a guardian that can pause minting immediately but do nothing else.
+2. **One of your four validators is compromised. Walk me through what the attacker can and cannot do.**
+   Model answer: they cannot finalise a block alone, forge state, or fork the chain, because a block needs three of four signatures and honest validators re-execute every block. They can read everything. On their proposer turn they can withhold a block, leave transactions out, order their own first, and nudge the timestamp by a few seconds, which matters only for an instruction right at its expiry. They can also include transactions from senders that are not on the allowlist, because Besu does not re-check permissioning on imported blocks. And they have used up the fault budget: one more failure halts the chain. The response is to add a replacement validator and then remove the compromised one through the Safe and timelock, in that order, because the contract will not go below four.
+3. **Your design has no escrow. Defend that.**
+   Model answer: escrow would guarantee delivery once both sides have deposited, which my design does not. But the contract would have to hold bonds and cash, so it would need to be a verified investor and a bank customer, assets would be locked from affirmation to settlement, and cancel and expiry would each need a refund path where funds could get stuck. With allowances the contract never holds anything, compliance is checked against the real buyer at the moment of settlement, and the worst a dishonest party can do is make the trade fail. For a market that needs guaranteed delivery I would add escrow or a penalty for failing after affirming; for this project I chose the smaller attack surface and said so in the limitations.
