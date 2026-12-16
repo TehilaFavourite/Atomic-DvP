@@ -7,9 +7,13 @@
 # nodes-allowlist     the enode URL of every nodeN service in compose.yaml, including node5
 #                     (an approved node that is not always running). A node peers only with
 #                     nodes on its list.
-# accounts-allowlist  every key in network/keys/ except `outsider` and `genesis-owner`
-#                     (whose only job ended at the handover). A node accepts and includes
-#                     transactions only from senders on its list.
+# accounts-allowlist  every key in network/keys/ except `outsider`, and except `genesis-owner`
+#                     once the governance handover is recorded in deployments/<network>.json.
+#                     Before the handover the genesis owner must be able to send one
+#                     transaction (nominating the timelock), so it is on the list;
+#                     scripts/deploy-governance.sh regenerates this file and restarts the
+#                     nodes as its last step, which takes it off. A node accepts and
+#                     includes transactions only from senders on its list.
 #
 # Every node mounts the same file. Besu reads it at startup, so after changing it restart
 # the nodes one at a time (see UPGRADING.md for the rolling pattern).
@@ -17,7 +21,12 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 OUT="$ROOT/network/permissions_config.toml"
-EXCLUDED_ACCOUNTS=(outsider genesis-owner)
+DEPLOYMENTS="$ROOT/deployments/${NETWORK:-local}.json"
+EXCLUDED_ACCOUNTS=(outsider)
+HANDOVER="$([[ -f "$DEPLOYMENTS" ]] && jq -r '.handover // empty' "$DEPLOYMENTS" || true)"
+if [[ "$HANDOVER" == "complete" ]]; then
+  EXCLUDED_ACCOUNTS+=(genesis-owner)
+fi
 
 die() {
   echo "error: $*" >&2
@@ -78,3 +87,8 @@ cat "$TMP" >"$OUT"
 chmod 644 "$OUT"
 
 echo "wrote $OUT (${#enodes[@]} nodes, ${#accounts[@]} accounts)"
+if [[ "$HANDOVER" == "complete" ]]; then
+  echo "genesis-owner is not on the account allowlist (handover complete)"
+else
+  echo "genesis-owner is on the account allowlist until scripts/deploy-governance.sh completes the handover"
+fi

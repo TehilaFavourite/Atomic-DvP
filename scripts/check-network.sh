@@ -63,6 +63,15 @@ else
   fail "EVM target: foundry '$FOUNDRY_FORK' is newer than genesis fork '$GENESIS_FORK'"
 fi
 
+# --- wait for the nodes to come up --------------------------------------------------------------
+# Straight after `docker compose up -d` the containers are still "starting". Wait for all
+# four health checks rather than failing a first run that was merely early.
+for _ in $(seq 1 60); do
+  HEALTH="$("${COMPOSE[@]}" ps --format json node1 node2 node3 node4 | jq -rs '[.[].Health] | unique | join(",")')"
+  [[ "$HEALTH" == "healthy" ]] && break
+  sleep 2
+done
+
 # --- per-node checks ---------------------------------------------------------------------------
 CHAIN_ID="$(jq -r '.config.chainId' "$GENESIS")"
 GENESIS_HASHES=()

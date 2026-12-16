@@ -15,6 +15,8 @@
 #   4. Handover: the genesis owner nominates the timelock; the Safe schedules
 #      `acceptOwnership()`; after the delay anyone executes it.
 #   5. Check that the timelock owns the validator set and the genesis owner has no power.
+#   6. Regenerate the account allowlist without the genesis owner, restart the nodes one at
+#      a time to load it, and check every node now refuses the genesis owner's transactions.
 #
 # Along the way it tests against the live network: one Safe signature is not enough, an
 # operation cannot execute before its delay, and the genesis owner's calls revert afterwards.
@@ -173,6 +175,22 @@ for call in "addValidator(address) $DEPLOYER" "removeValidator(address) $DEPLOYE
   else
     die "genesis owner can still call ${call%% *}"
   fi
+done
+expect "blocks still being produced" "$( b1="$(cast block-number)"; sleep 5; b2="$(cast block-number)"; [[ "$b2" -gt "$b1" ]] && echo yes || echo no )" "yes"
+
+step "Take the genesis owner off the account allowlist"
+# It had to be allowed to send the nomination above. Its job is over, so the allowlist is
+# regenerated without it and every node is restarted, one at a time, to load the new file.
+set_deployment '.handover' "complete"
+"$ROOT/scripts/gen-permissions.sh"
+rolling_restart_nodes
+for url in $(jq -r '.nodeRpcUrls[]' "$CONFIG"); do
+  if OUT="$(cast send --rpc-url "$url" --keystore "$KEYS/genesis-owner" --password-file "$KEYS/.password" \
+    --legacy --gas-price 0 --gas-limit 200000 "$GENESIS_OWNER" --value 0 2>&1)"; then
+    die "$url still accepts transactions from the genesis owner"
+  fi
+  grep -q "Sender account not authorized to send transactions" <<<"$OUT" || die "unexpected error from $url: $OUT"
+  ok "$url refuses the genesis owner"
 done
 expect "blocks still being produced" "$( b1="$(cast block-number)"; sleep 5; b2="$(cast block-number)"; [[ "$b2" -gt "$b1" ]] && echo yes || echo no )" "yes"
 

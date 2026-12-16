@@ -280,6 +280,12 @@ Also know: free gas (`zeroBaseFee` plus `--min-gas-price=0`), discovery off with
 
 ---
 
+### Added later: the genesis owner's place on the allowlist
+
+A clean run of the README showed that the genesis owner must be able to send one transaction (the nomination in the handover) while account permissioning is already on. `scripts/gen-permissions.sh` now keeps it on the allowlist until `scripts/deploy-governance.sh` records the handover; that script then regenerates the allowlist, restarts the validators one at a time (`rolling_restart_nodes`), and checks every node refuses the key. Be ready to explain why the restart is rolling: two validators down at once would halt the chain.
+
+---
+
 ## Step 7 (M6): system invariants and network faults
 
 ### What was built

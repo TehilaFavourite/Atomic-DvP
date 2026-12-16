@@ -184,3 +184,38 @@ timelock_batch() {
     "$t" "$v" "$p" "$ZERO_BYTES32" "$salt" >/dev/null
   ok "batch executed"
 }
+
+# rolling_restart_nodes: restart the four validators one at a time, so the three others keep
+# a quorum throughout. Each node must be healthy, have its three peers back and be importing
+# new blocks before the next one is touched; two validators down at once would halt the chain.
+rolling_restart_nodes() {
+  local compose=(docker compose -f "$ROOT/compose.yaml") i=0 url node health peers head now
+  for url in $(jq -r '.nodeRpcUrls[]' "$CONFIG"); do
+    i=$((i + 1))
+    node="node$i"
+    "${compose[@]}" restart "$node" >/dev/null 2>&1 || die "could not restart $node"
+    health=""
+    for _ in $(seq 1 60); do
+      health="$("${compose[@]}" ps --format json "$node" | jq -r '.Health')"
+      [[ "$health" == "healthy" ]] && break
+      sleep 2
+    done
+    [[ "$health" == "healthy" ]] || die "$node did not become healthy after restart (health: $health)"
+    peers=0
+    for _ in $(seq 1 60); do
+      peers="$(cast to-dec "$(cast rpc --rpc-url "$url" net_peerCount | tr -d '"')" 2>/dev/null || echo 0)"
+      [[ "$peers" -ge 3 ]] && break
+      sleep 2
+    done
+    [[ "$peers" -ge 3 ]] || die "$node has $peers peers after restart, want 3"
+    head="$(cast block-number --rpc-url "$url")"
+    now="$head"
+    for _ in $(seq 1 60); do
+      now="$(cast block-number --rpc-url "$url")"
+      [[ "$now" -gt "$head" ]] && break
+      sleep 2
+    done
+    [[ "$now" -gt "$head" ]] || die "$node is not importing blocks after restart (stuck at $head)"
+    ok "$node restarted: healthy, $peers peers, block $now"
+  done
+}
