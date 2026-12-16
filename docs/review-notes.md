@@ -380,7 +380,7 @@ Where this section disagrees with Step 8 above (named order ids, partial fills, 
 2. **The guard is in the contract (`DvP._consumeOrder`).** The service's `plan` is a courtesy that avoids sending transactions that would revert. If the service were wrong, or replaced by a hostile proposer, the contract would still refuse.
 3. **The id commits to the contents (`orders::order_id`).** There is no name to keep stable and no position to depend on. Same contents and nonce: same order. Any change: a different order. The nonce is what lets a trader place the same terms twice on purpose.
 4. **Spent means spent.** `instructionOfOrder` is not cleared on cancel or expiry. That costs convenience (the party must place a new order) and buys a rule with no exceptions to reason about.
-5. **What it does not do.** Orders are unsigned and the contract does not check what an id commits to. It guarantees an id is used once. It does not know who placed the order, and it cannot tell that an edited order was "meant" to be the old one.
+5. **What it does not do.** Orders are unsigned and the contract does not check what an id commits to. It guarantees an id is used once. It does not know who placed the order, and it cannot tell that an edited order was "meant" to be the old one. The precise risk: only an operator or a party may propose, and only the operator knows everyone's unspent order ids, so a compromised operator can burn orders through proposals that nobody affirms and that expire. It cannot steal, because `settle` needs both parties' own `affirm`. The fix is EIP-712 signed orders (`docs/threat-model.md`, "Unsigned orders").
 
 ### What would break if done differently
 
@@ -397,7 +397,7 @@ Where this section disagrees with Step 8 above (named order ids, partial fills, 
 2. **Why enforce it in the contract and not in the service?**
    Model answer: the service is one client. A party can propose directly, a second operator could be appointed, and the service itself can have bugs or be restored from an old state. A rule that must hold against all of those belongs where every proposal passes. It also fits the design: the service has no database, so the chain is the only place a fill record could live without creating a second source of truth.
 3. **What did you give up?**
-   Model answer: partial fills, and reuse of an order after a cancelled trade. To keep partial fills the contract would have to track filled quantity against the order's size, and to know the size it must verify the order itself, which means signed orders checked on-chain. That is the right next step for a real venue, and it would also fix the remaining gap that anyone who may propose and knows an order id can spend it. For this project I took the rule that needs one mapping and no trust in the proposer.
+   Model answer: partial fills, and reuse of an order after a cancelled trade. To keep partial fills the contract would have to track filled quantity against the order's size, and to know the size it must verify the order itself, which means signed orders checked on-chain. That is the right next step for a real venue, and it would also fix the remaining gap that a compromised operator can burn orders in proposals nobody affirms. For this project I took the rule that needs one mapping and no trust in the proposer.
 
 ---
 
@@ -405,7 +405,7 @@ Where this section disagrees with Step 8 above (named order ids, partial fills, 
 
 ### What was built
 
-- `docs/threat-model.md`: a STRIDE table for each of four scenarios (compromised validator, compromised issuer key, compromised settlement service, malicious participant), a governance section, and ten residual risks in order of seriousness. Each control is marked **tested** (with the test or script name) or **by design**.
+- `docs/threat-model.md`: a STRIDE table for each of four scenarios (compromised validator, compromised issuer key, compromised settlement service, malicious participant), a governance section, and eleven residual risks in order of seriousness. Each control is marked **tested** (with the test or script name) or **by design**.
 - `README.md`: the project write-up: problem, design, rejected alternatives, testing, known limitations, how to run it.
 - `docs/threat-model-notes.md` is kept as the raw notes the model was built from.
 

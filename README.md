@@ -176,7 +176,7 @@ The full analysis is in [docs/threat-model.md](docs/threat-model.md). The main p
 - **No privacy.** Every validator and participant can read every balance and trade.
 - **Four validators tolerate one fault.** Two offline halt the chain; two malicious break its safety guarantee.
 - **Account permissioning has gaps**: it is not re-checked on blocks from other validators, the allowlist is a static file, and EIP-7702 side-steps it.
-- **The service is minimal.** Orders come from an unsigned JSON file, so the contract cannot tell who placed an order; an order fills whole or not at all, with no partial fills; an order whose trade was cancelled or expired is spent and must be placed again; and there is one bond and one cash token per DvP contract with no batch settlement.
+- **The service is minimal.** Orders come from an unsigned JSON file, so the contract cannot tell who placed an order: a compromised operator could burn open orders through proposals that expire, though it could not take assets, because both parties must affirm (the fix is EIP-712 signed orders); an order fills whole or not at all, with no partial fills; an order whose trade was cancelled or expired is spent and must be placed again; and there is one bond and one cash token per DvP contract with no batch settlement.
 - **No monitoring or alerting**, and the mutation checks are manual.
 
 ## Running it

@@ -322,11 +322,31 @@
 - **Orders fill whole or not at all.** Partial fills are gone: a buy for 6 does not take part of a sell for 10. This is the cost of C.
 - An order that was proposed and then cancelled or expired cannot be reused. One party cancelling costs the other its order.
 - Editing an order creates a new order. If it finds a free counter-order it becomes a new instruction, which settles only if both parties affirm it. The contract guarantees no order *id* is used twice; it cannot know that two ids were meant by a human to be "the same order".
-- Order ids are not checked against anything on-chain: they are opaque references. Whoever may propose (an operator or a party) and knows an order's id can spend it in a junk instruction. With a random nonce the id cannot be guessed, so this needs sight of the order book. Signed orders would close it.
+- Order ids are not checked against anything on-chain: they are opaque references. Whoever may propose and knows an unspent order's id can spend it in a junk instruction. `propose` is open only to an operator or to an account naming itself as a party, and the id contains a random nonce, so in practice this is a compromised operator burning orders through proposals that expire. It cannot move assets, because both parties must affirm. EIP-712 signed orders would close it (`docs/threat-model.md`, "Unsigned orders").
 - Trade ids are no longer predictable without the nonces, which also narrows the id-squatting issue recorded above.
 - The `propose` signature changed, so the application contracts must be redeployed: `scripts/deploy-system.sh --redeploy`.
 
 **Tests.** Solidity: nine `test_orderReuse_*` tests in `test/dvp/DvP.failures.t.sol` and `invariant_noOrderBacksTwoInstructions` in `test/invariant/DvP.invariant.t.sol`, whose handler draws order ids from a small pool so reuse is attempted. Rust (35 tests): matching is unchanged under every rotation and reversal of the file; replacing or editing the counter-order of a settled order proposes nothing; and `no_order_fills_twice_however_the_file_is_reordered_and_edited` runs 20 seeded campaigns of 60 rounds that reorder, add, delete and edit orders between service runs. Live: run 4 of `scripts/demo-settlement.sh`. Mutation checks: with the contract's check removed, seven unit tests and the invariant fail; with the fake ledger's order record disabled, the randomized Rust test fails.
+
+## M5 follow-up: no partial fills, and a cancelled trade spends its orders
+
+Both were consequences of the single-use order id above. They were reviewed on 2026-12-16 and accepted as design choices in their own right, so they are recorded separately.
+
+### No partial fills
+
+- **Context:** With one instruction per order id, an order cannot be filled by several smaller counter-orders.
+- **Options:** (A) an order fills whole or not at all; (B) the contract tracks filled quantity per order and allows several instructions up to the order's size; (C) the service splits a large order into child orders with their own ids.
+- **Choice:** A. Matching pairs a buy with a sell of the same quantity (`service/src/orders.rs`, `match_orders`).
+- **Why not B:** the contract would have to know each order's size, and the only trustworthy source is the order itself, signed by its owner and verified on-chain (EIP-712). **Why not C:** child ids are chosen by the service, so the contract could not tell that the children add up to no more than the parent; the over-fill protection would be back in the service.
+- **Consequences:** an order with no counter-order of exactly its size does not trade. A trader who wants to sell 10 to two buyers of 5 places two orders of 5. Partial fills come back together with signed orders, not before.
+
+### A cancelled or expired trade spends its orders
+
+- **Context:** `instructionOfOrder` could be cleared when an instruction is cancelled or expires, which would free the two orders to be matched again.
+- **Options:** (A) never clear it; (B) clear it on cancel and expiry.
+- **Choice:** A. `DvP._consumeOrder` writes the record once and nothing deletes it.
+- **Why not B:** "used once" would become "used by one live instruction at a time", which depends on every state transition being right, and a proposer could cycle an order through propose and expiry for ever. With A the rule has no exceptions and the invariant is one line (`invariant_noOrderBacksTwoInstructions`).
+- **Consequences:** after a cancel or an expiry both parties place new orders (same terms, new nonce) if they still want to trade. One party cancelling therefore costs the other its order, and a proposer that names an order in an instruction nobody affirms has spent it. Neither moves an asset. Tested: `test_orderReuse_rejectedAfterCancel`, `test_orderReuse_rejectedAfterExpiry` in `test/dvp/DvP.failures.t.sol`.
 
 ## M1 follow-up: the genesis owner and the account allowlist
 
