@@ -336,3 +336,9 @@
 - **Consequences:** The end state is what M1 decided: a key with no remaining purpose cannot transact. The cost is about a minute of rolling restarts at the end of the governance deployment. Between the handover and the last restart the genesis owner can still send transactions, but it owns nothing: its calls to the validator contract already revert. A is simpler but leaves a spare key on the list; B would leave the network open to any sender during its most sensitive minutes.
 - **Also fixed from the same run:** `scripts/check-network.sh` now waits up to two minutes for the four health checks before testing, so it no longer fails when run immediately after `docker compose up -d`.
 - **How it was found:** `docker compose down -v`, a fresh recursive clone, and the README's steps in order. Earlier runs had always been on a network built up milestone by milestone.
+
+## M0 follow-up: generated public files are not committed
+
+- **Context:** `network/nodes/nodeN/key.pub`, `network/nodes/nodeN/address` and `network/static-nodes.json` were committed. They are derived from node private keys, which are git-ignored and exist only on the machine that generated them. A fresh clone therefore carried public keys nobody else can use, and running `scripts/gen-node-keys.sh` as the README says rewrote all eleven tracked files, leaving the working tree modified.
+- **Choice:** stop tracking them and ignore them, like every other generated file (genesis, allowlists, keystores, deployment record). They are still in earlier commits; they are public values, so the history was not rewritten.
+- **Consequences:** after following the README, `git status` is clean. A clone has no node identities until `scripts/gen-node-keys.sh` runs, which the README already lists as the first step.

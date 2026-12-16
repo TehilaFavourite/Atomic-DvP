@@ -35,3 +35,9 @@ network/nodes/intruder/
 
 # Rust build output
 service/target/
+
+# Generated per machine from the node keys: public, but meaningless to anyone without the
+# matching private keys. scripts/gen-node-keys.sh and scripts/gen-static-nodes.sh write them.
+network/nodes/*/key.pub
+network/nodes/*/address
+network/static-nodes.json
