@@ -48,3 +48,9 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - The allowlist file is static. Removing a compromised account means regenerating the file and restarting every node; until the last node restarts, that node still accepts the account's transactions.
 - Node permissioning identifies peers by enode (public key, IP, port). A stolen node key plus the right IP is accepted.
 - RPC is bound to localhost with no authentication. Anyone with local access can submit signed transactions and read all state; all chain data is visible to every node operator (no privacy between participants).
+
+## Availability (from M6)
+
+- Two of four validators offline halts the chain. Nothing forks and pending transactions survive, but no settlement can happen, and instructions can pass their expiry during the halt.
+- Recovery after a halt takes roughly as long as the halt lasted, because round timeouts double. An attacker who can keep two validators down for an hour delays settlement for well over an hour.
+- One slow or offline validator halves throughput on its proposer turns even though the chain continues.

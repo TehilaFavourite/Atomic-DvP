@@ -12,7 +12,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 4. M4 DvP | Done |
 | 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Done |
 | 6. M1 permissioning | Done |
-| 7. M6 invariants and faults | Not started |
+| 7. M6 invariants and faults | Done |
 | 8. M5 Rust service | Not started |
 | 9. M7 threat model and write-up | Not started |
 
@@ -276,3 +276,38 @@ Also know: free gas (`zeroBaseFee` plus `--min-gas-price=0`), discovery off with
    Model answer: it is the only mode Besu 26.11 still ships; onchain permissioning is gone. The weakness is that the list is a local file read at startup. There is no single source of truth and no atomic update: changing it means editing a file on every node and restarting them one by one, and during that window nodes disagree. A production network would need tooling to distribute and audit the file, or a plugin.
 3. **How did you prove an unapproved node cannot join?**
    Model answer: I start a node with a fresh key but everything else right: same image, same genesis, an IP inside the allowed subnet and the same static-nodes file, so it dials all four validators. After 45 seconds it has 0 peers and is still at block 0 while the real chain is far ahead, and the validators still have exactly 3 peers each. As a control, node5, whose enode is on the list, connects to all four. Without the control, a node failing to peer could just be a broken test.
+
+---
+
+## Step 7 (M6): system invariants and network faults
+
+### What was built
+
+- `test/invariant/System.invariant.t.sol`: `SystemHandler` plus six invariants across `BondToken`, `TokenisedDeposit` and `DvP`.
+- `scripts/fault-validators.sh`: stops one validator, then two, then restores them, with checks at each stage.
+
+Invariant suites in the repo: `ValidatorSet` (5), `BondToken` (4), `TokenisedDeposit` (4), `DvP` (5), `System` (6). Run the fast profile with `forge test` and the deep one with `FOUNDRY_PROFILE=deep forge test`.
+
+### Things to understand
+
+1. **What an invariant test is.** Foundry calls random handler functions in random order (a "campaign"), and after every call checks each `invariant_*` function. A unit test checks one path I thought of; an invariant test checks a property over paths I did not think of.
+2. **The handler decides the quality of the test (`SystemHandler`).** It bounds inputs so calls usually make sense, picks parties from a small pool so interactions collide, and has `tradeThrough`, which runs a whole trade in one action. Without that, random calls almost never line up propose, two affirms and a settle. The `afterInvariant` log prints how many settlements happened.
+3. **Per-call atomicity check (`SystemHandler.settle`).** Balances and supplies are snapshotted before and after each `settle`. Success must move exactly `bondAmount` and `cashAmount` between the two parties and nothing else. Failure must change nothing.
+4. **Halt versus fork.** With 2 of 4 validators there is no quorum of 3, so no block can be finalised. The surviving nodes keep answering RPC and agree on the same head. QBFT has immediate finality: it stops rather than produce two competing chains. That is the right failure for settlement.
+5. **Recovery time grows with halt time.** Round timeouts double (4 s, 8 s, 16 s …). After a 40 s halt the chain came back in 67 s. After a 10 minute halt it took about 9 minutes, because the returning nodes had to reach the same round as the survivors.
+
+### What would break if done differently
+
+- With an unbounded handler (random addresses and amounts), nearly every call would revert and the invariants would pass without testing anything.
+- Checking only "supply is conserved" would miss a one-leg settlement: moving bonds without cash does not change either supply.
+- With 3 validators instead of 4, the quorum is still 3, so a single failure halts the chain: 3 nodes tolerate zero faults.
+- If the fault script waited for a fixed time instead of polling for a new block, it would be flaky, because recovery time depends on which round the nodes were in.
+
+### Interview questions
+
+1. **Which invariants did you test, and how do you know the tests are not vacuous?**
+   Model answer: supply of each token equals minted minus burned and equals the sum of balances; no settlement moves one leg without the other; an expired instruction never settles; nothing settles twice; the DvP contract never holds assets. To show they can fail, I broke the contracts on purpose, for example swallowing the cash-leg failure or deleting the expiry check, and confirmed the matching invariant failed. I also log how many settlements each campaign reached, because my first handler almost never settled anything: the fuzzer favours values like 0, and my "break things" branch was `roll % 4 == 0`.
+2. **What happens to in-flight settlements if two validators go down?**
+   Model answer: the chain halts. There is no fork and nothing is rolled back, because QBFT finality is immediate. Transactions already submitted wait in the pool and are mined after recovery; I tested that. The business risk is time: instructions can pass their expiry during the halt and then cannot settle, so parties would need to re-instruct. Recovery is automatic once three validators are back, but it is not instant.
+3. **Why did recovery take 9 minutes in one of your runs?**
+   Model answer: QBFT doubles the round timeout each time a round fails. During a 10 minute halt the two surviving validators reached round 8, with a 1024 second timer. The validators I restarted began at round 0 and had missed the survivors' round-change messages, so they climbed through the rounds on their own timers until three nodes were in the same round. Shorter halts recover faster: after 40 seconds it took 67 seconds. In operations I would alert on round changes early and consider restarting all validators together after a long halt.
