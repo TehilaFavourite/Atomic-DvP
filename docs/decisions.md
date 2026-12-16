@@ -162,3 +162,32 @@
 - **Context:** The installed Foundry is now 1.9.0 (the dependency-pinning note above was observed on 1.8.5). Invariant campaigns at Foundry's default 256 runs × depth 500 took about 140 s for ValidatorSet alone.
 - **Choice:** The default profile runs invariants at 64 runs × depth 256 for the edit-test loop. `FOUNDRY_PROFILE=deep` runs 256 × 500 and is run before each milestone commit.
 - **Consequences:** Foundry 1.9.0 runs all `invariant_*` functions of one test contract in a single shared campaign and reports it as one test; the per-invariant PASS/FAIL lines are still printed. Each invariant suite is mutation-checked once by hand (break the contract, confirm an invariant fails, restore), so a suite that can never fail is caught.
+
+## M2: Ownership and roles for the token contracts
+
+- **Context:** The registry, compliance, bond and (M3) cash contracts each need a governance authority and day-to-day operators. A lost or stolen operator key must not be fatal.
+- **Options:** (A) OpenZeppelin `AccessControl` with role hashes; (B) a small hand-written base: one two-step owner plus a set of agents, the model ERC-3643 itself uses (`Ownable` + `AgentRole`); (C) a single owner key that does everything.
+- **Choice:** B. `src/access/TwoStepOwned.sol` (two-step transfer, no renounce, same rules as `ValidatorSet`) and `src/access/AgentRole.sol` (`addAgent`/`removeAgent` by the owner). The owner is meant to be the governance timelock or Safe; agents are operational keys. The owner is not an agent unless it appoints itself.
+- **Consequences:** Two authority levels, easy to read and explain. A lost or compromised agent key is dismissed and replaced by the owner, with no migration. There are no fine-grained roles: every bond agent can mint, burn, freeze, pause and force-transfer. A production system would split these (ERC-3643 v4.1 added per-agent restrictions). `ValidatorSet` does not inherit the base because it lives in genesis and cannot rely on a constructor.
+
+## M2: Identity registry
+
+- **Context:** ERC-3643 (status Final; reference implementation T-REX 4.1.3 checked on 2026-12-16) verifies an investor by reading signed claims from the investor's ONCHAINID contract and checking them against a trusted-issuers registry and a claim-topics registry.
+- **Options:** (A) reproduce ONCHAINID, claims and both registries; (B) an attestation registry: an agent (the KYC provider's key) writes a record per wallet.
+- **Choice:** B. `IdentityRegistry` stores `registered`, `country` (ISO 3166-1 numeric) and `expiry` per wallet. `isVerified(wallet)` is `registered && block.timestamp < expiry`.
+- **Consequences:** The rule the token depends on is the same (`isVerified(to)` at transfer time), and verification can lapse on its own, which gives M4 its "investor fails compliance at settlement time" case. What is lost: identities are per wallet, not per investor (no multi-wallet identity, no `recoveryAddress`); there is no cryptographic proof of who attested what, only the agent's transaction; trust rests entirely on the agent keys.
+- **EIP-7702:** A registered EOA can delegate to contract code. The checks are on the `from` and `to` addresses, so delegated code cannot move bonds to an unverified address. It can make a verified wallet act as a wrapper that passes economic exposure to third parties, which is the same risk as verifying any contract wallet and is a KYC-policy matter. Recorded for the M7 threat model.
+
+## M2: Compliance
+
+- **Context:** ERC-3643 separates "is the investor verified" (registry) from "does this transfer respect the offering rules" (compliance). The reference `ModularCompliance` plugs in modules and is notified of every transfer, mint and burn through `transferred`, `created` and `destroyed` hooks, so modules can keep state.
+- **Options:** (A) modular compliance with hooks; (B) one contract, fixed rules, view-only `canTransfer`.
+- **Choice:** B, with two stateless rules: blocked receiver countries and a maximum balance per wallet (0 = no limit). `canTransfer` fails closed (returns false) until the token is bound, and never reverts.
+- **Consequences:** No hooks means no stateful rules (holder-count caps, daily volume limits). New rules need a new compliance contract, switched with `BondToken.setCompliance`. The holding limit is per wallet, so an investor with two registered wallets could hold twice the limit; fixing that needs per-investor identities.
+
+## M2: Bond token
+
+- **Choice:** ERC-20 written from scratch with `decimals = 0` (one token is one whole bond). `transfer`/`transferFrom` check, in order: not paused, sender not frozen, receiver not frozen, receiver verified, compliance allows, then balance. Only the receiver's identity is checked, as in the ERC-3643 specification. `mint` requires a verified, compliant receiver. `burn` bypasses all checks. `forcedTransfer` bypasses pause, freezes and compliance but still requires a verified receiver.
+- **Spender needs no identity:** `transferFrom` checks `from` and `to`, never `msg.sender`. The M4 DvP contract moves bonds seller to buyer directly through allowances and never holds them, so it needs no registry entry.
+- **Differences from the reference implementation, all deliberate omissions:** no partial freezes (`freezePartialTokens`), no batch functions, no `recoveryAddress`, no ONCHAINID for the token itself, no upgradeable proxies, custom errors instead of revert strings, an explicit `ForcedTransfer` event, and an unlimited allowance (`type(uint256).max`) that is not decremented.
+- **References:** [ERC-3643](https://eips.ethereum.org/EIPS/eip-3643); [T-REX releases](https://github.com/ERC-3643/ERC-3643/releases).
