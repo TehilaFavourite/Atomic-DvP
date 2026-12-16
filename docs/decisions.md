@@ -274,6 +274,7 @@
 
 **How is "never settles twice" guaranteed?**
 - The contract is the guarantee: `settle` flips `Affirmed` to `Settled` before the token calls and reverts in any other state, and an id can be proposed once ever. The service adds two things: trade ids are deterministic (`keccak256("atomic-dvp/trade/v1" ‖ 0x00 ‖ sell id ‖ 0x00 ‖ buy id)`), so the same match is always the same instruction; and it sends `settle` only when the chain says `Affirmed`, so a rerun normally sends nothing.
+- **Superseded in part** by "M5 follow-up: single-use order ids" below: the trade id is now derived from two hashed order ids, and the contract also refuses a second instruction for an order.
 - A failed or unanswered write is never resent blind. The loop logs it and re-reads the state on the next pass. Only reads are retried in place.
 - Rejected: a client-side "already settled" flag file. It would be a second source of truth that can disagree with the chain.
 
@@ -287,7 +288,8 @@
 
 **Matching rule.**
 - Choice: the simplest deterministic rule. Buy orders in file order; each walks the sell orders in file order and fills against any sell priced at or below its limit, at the sell's price, with partial fills. No self-trades. Not price-time priority across the whole book; that was not the point of the milestone.
-- Consequence and limit: matching is a pure function of the orders file. Appending orders is safe. Editing, reordering or deleting earlier orders between runs can change which pairs match, which creates new ids and could fill an order twice. A production service would persist fills or take orders from an append-only log.
+- **Superseded** by "M5 follow-up: single-use order ids" below. Matching no longer depends on file order and no longer fills orders in part.
+- Consequence and limit (as first built; fixed by the follow-up below): matching is a pure function of the orders file. Appending orders is safe. Editing, reordering or deleting earlier orders between runs can change which pairs match, which creates new ids and could fill an order twice. A production service would persist fills or take orders from an append-only log.
 
 **Transactions.** Legacy type with gas price 0, like the scripts, because the chain is free-gas. `alloy` estimates gas before sending, so a call that would revert is rejected with the contract's custom error and never reaches a block.
 
@@ -296,3 +298,32 @@
 **Lints.** `clippy::unwrap_used` and `clippy::expect_used` are denied in `Cargo.toml`; `service/clippy.toml` allows them in tests only, which is the project convention.
 
 **Tests.** 23 Rust unit tests, including an in-memory ledger with the contract's guards that can lose a response after the write took effect. Live: `scripts/demo-settlement.sh` runs the service three times around the parties' affirmations and checks balances, the operator's nonce and the contract state.
+
+## M5 follow-up: single-use order ids
+
+**Context.** As first built, an order's id was a name written in the orders file, matching walked the file in order, and the instruction id was derived from the pair of names. Idempotency therefore held per *pair*. If the file was reordered or edited between runs, an order that had already settled could be paired with a different counter-order, get a new instruction id, and be filled a second time (after both parties affirmed again). The service had no memory to stop it and the contract had no notion of an order.
+
+**Options.**
+- (A) Keep a local record of fills in the service.
+- (B) Make the contract track how much of each order has been filled, and allow several instructions per order up to its quantity.
+- (C) Make an order single-use on-chain: an order id can back one instruction, ever.
+
+**Choice: C**, with order ids derived from the order's contents.
+- **Order id** = `keccak256("atomic-dvp/order/v1" ‖ side ‖ account ‖ quantity ‖ price ‖ nonce)`, fixed-width fields (`service/src/orders.rs`, `order_id`). The nonce is 32 random bytes chosen when the order is placed. The id does not depend on the order's position in the file or on its label. Changing any field makes a different order; the same terms with a new nonce are a second order.
+- **Instruction id** = `keccak256("atomic-dvp/trade/v2" ‖ sell order id ‖ buy order id)`.
+- **Contract:** `DvP.propose` now takes `sellOrderId` and `buyOrderId`, records them in `instructionOfOrder`, and reverts with `OrderAlreadyUsed(orderId, instructionId)` if either has been used before, or `ZeroOrderId`. The record is never cleared: an order whose instruction was cancelled or expired is spent, and the party places a new order (new nonce). `OrdersConsumed` is emitted beside `InstructionProposed`.
+- **Service:** before matching, `reconcile::plan` reads `instructionOfOrder` for every order in the file. Unused orders are matched with each other. A sell and a buy that the contract shows backing the instruction this service would have created for them are resumed. Any other used order is left out. Just before proposing, `reconcile::step` checks both orders again and drops the trade if one was used in the meantime.
+- **Matching** is now a function of the *set* of free orders: buys by highest price, sells by lowest, ties by order id; a buy takes the first free sell of the same quantity at or below its limit from a different account.
+
+**Why not A:** it is the second source of truth the service was designed to avoid, and it protects only against this service, not against another proposer. **Why not B:** it keeps partial fills, but the contract would have to know each order's quantity, which means either trusting the proposer's word or verifying the order's contents and signature on-chain. That is a signed-order design (EIP-712), a larger change than this milestone. C needs one mapping and no trust in the proposer.
+
+**Consequences.**
+- No order can reach a second instruction, whatever the service or its orders file does. This is enforced by the contract, so it also holds against a buggy or malicious proposer.
+- **Orders fill whole or not at all.** Partial fills are gone: a buy for 6 does not take part of a sell for 10. This is the cost of C.
+- An order that was proposed and then cancelled or expired cannot be reused. One party cancelling costs the other its order.
+- Editing an order creates a new order. If it finds a free counter-order it becomes a new instruction, which settles only if both parties affirm it. The contract guarantees no order *id* is used twice; it cannot know that two ids were meant by a human to be "the same order".
+- Order ids are not checked against anything on-chain: they are opaque references. Whoever may propose (an operator or a party) and knows an order's id can spend it in a junk instruction. With a random nonce the id cannot be guessed, so this needs sight of the order book. Signed orders would close it.
+- Trade ids are no longer predictable without the nonces, which also narrows the id-squatting issue recorded above.
+- The `propose` signature changed, so the application contracts must be redeployed: `scripts/deploy-system.sh --redeploy`.
+
+**Tests.** Solidity: nine `test_orderReuse_*` tests in `test/dvp/DvP.failures.t.sol` and `invariant_noOrderBacksTwoInstructions` in `test/invariant/DvP.invariant.t.sol`, whose handler draws order ids from a small pool so reuse is attempted. Rust (35 tests): matching is unchanged under every rotation and reversal of the file; replacing or editing the counter-order of a settled order proposes nothing; and `no_order_fills_twice_however_the_file_is_reordered_and_edited` runs 20 seeded campaigns of 60 rounds that reorder, add, delete and edit orders between service runs. Live: run 4 of `scripts/demo-settlement.sh`. Mutation checks: with the contract's check removed, seven unit tests and the invariant fail; with the fake ledger's order record disabled, the randomized Rust test fails.

@@ -1,5 +1,18 @@
 [
-  { "id": "sell-001", "side": "sell", "account": "0xDd64b3782535149093c6C71c5cD5b799498E373D", "quantity": 10, "price": 9850 },
-  { "id": "buy-001", "side": "buy", "account": "0x1109ecf0B90142F941574f3C37eE284F6f5CD72F", "quantity": 6, "price": 9900 },
-  { "id": "buy-002", "side": "buy", "account": "0x1109ecf0B90142F941574f3C37eE284F6f5CD72F", "quantity": 4, "price": 9850 }
+  {
+    "ref": "sell-001",
+    "side": "sell",
+    "account": "0xDd64b3782535149093c6C71c5cD5b799498E373D",
+    "quantity": 6,
+    "price": 9850,
+    "nonce": "0x0000000000000000000000000000000000000000000000000000000000000001"
+  },
+  {
+    "ref": "buy-001",
+    "side": "buy",
+    "account": "0x1109ecf0B90142F941574f3C37eE284F6f5CD72F",
+    "quantity": 6,
+    "price": 9900,
+    "nonce": "0x0000000000000000000000000000000000000000000000000000000000000002"
+  }
 ]

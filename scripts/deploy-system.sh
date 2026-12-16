@@ -2,7 +2,11 @@
 # SPDX-License-Identifier: MIT
 # Deploy the application contracts and set up a demo seller and buyer.
 #
-# Usage: scripts/deploy-system.sh
+# Usage: scripts/deploy-system.sh [--redeploy]
+#
+# Without --redeploy the script does nothing if the contracts are already deployed. With it,
+# a fresh set is deployed and recorded; the old contracts stay on-chain, unused. Needed after
+# a contract's code changes.
 #
 # Requires scripts/deploy-governance.sh to have completed.
 #
@@ -28,7 +32,9 @@ SELLER_BONDS=1000
 BUYER_CASH=100000000   # 1,000,000.00 in pence
 UINT_MAX="$(cast max-uint)"
 
-if [[ -n "$(get_deployment '.contracts.dvp')" && "$(cast code "$(get_deployment '.contracts.dvp')")" != "0x" ]]; then
+REDEPLOY=false
+[[ "${1:-}" == "--redeploy" ]] && REDEPLOY=true
+if ! $REDEPLOY && [[ -n "$(get_deployment '.contracts.dvp')" && "$(cast code "$(get_deployment '.contracts.dvp')")" != "0x" ]]; then
   echo "application contracts are already deployed; nothing to do"
   exit 0
 fi

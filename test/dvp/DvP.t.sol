@@ -49,36 +49,45 @@ contract DvPTest is DvPFixture {
 
     function test_propose_byPartyDoesNotAffirm() public {
         vm.prank(alice);
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         assertFalse(dvp.getInstruction(ID).sellerAffirmed, "proposing is not affirming");
 
         vm.prank(bob);
-        dvp.propose(keccak256("trade-2"), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(
+            keccak256("trade-2"),
+            _so(keccak256("trade-2")),
+            _bo(keccak256("trade-2")),
+            alice,
+            bob,
+            BOND_AMOUNT,
+            CASH_AMOUNT,
+            expiry
+        );
     }
 
     function test_propose_revertsForStranger() public {
         vm.prank(stranger);
         vm.expectRevert(abi.encodeWithSelector(DvP.NotPartyOrOperator.selector, stranger));
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
     }
 
     function test_propose_revertsForInvalidParties() public {
         vm.startPrank(operator);
         vm.expectRevert(DvP.InvalidParties.selector);
-        dvp.propose(ID, address(0), bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), address(0), bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.expectRevert(DvP.InvalidParties.selector);
-        dvp.propose(ID, alice, address(0), BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, address(0), BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.expectRevert(DvP.InvalidParties.selector);
-        dvp.propose(ID, alice, alice, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, alice, BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.stopPrank();
     }
 
     function test_propose_revertsForZeroAmounts() public {
         vm.startPrank(operator);
         vm.expectRevert(DvP.ZeroAmount.selector);
-        dvp.propose(ID, alice, bob, 0, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, 0, CASH_AMOUNT, expiry);
         vm.expectRevert(DvP.ZeroAmount.selector);
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, 0, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, 0, expiry);
         vm.stopPrank();
     }
 
@@ -86,7 +95,7 @@ contract DvPTest is DvPFixture {
         uint64 nowTs = uint64(block.timestamp);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(DvP.ExpiryNotInFuture.selector, nowTs));
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, nowTs);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, nowTs);
     }
 
     /// @dev The idempotency guard the M5 service relies on: an id can never be used twice,
@@ -95,20 +104,20 @@ contract DvPTest is DvPFixture {
         _propose(ID);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(DvP.InstructionExists.selector, ID));
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
 
         vm.prank(alice);
         dvp.cancel(ID);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(DvP.InstructionExists.selector, ID));
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
 
         bytes32 id2 = keccak256("trade-2");
         _proposeAndAffirm(id2);
         dvp.settle(id2);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(DvP.InstructionExists.selector, id2));
-        dvp.propose(id2, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(id2, _so(id2), _bo(id2), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
     }
 
     // --- affirm -------------------------------------------------------------------------------
@@ -289,7 +298,7 @@ contract DvPTest is DvPFixture {
         bondAmount = bound(bondAmount, 1, ALICE_BONDS);
         cashAmount = bound(cashAmount, 1, BOB_CASH);
         vm.prank(operator);
-        dvp.propose(ID, alice, bob, bondAmount, cashAmount, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, bondAmount, cashAmount, expiry);
         vm.prank(alice);
         dvp.affirm(ID);
         vm.prank(bob);
@@ -309,7 +318,7 @@ contract DvPTest is DvPFixture {
         bondAmount = bound(bondAmount, 1, ALICE_BONDS * 2);
         cashAmount = bound(cashAmount, 1, BOB_CASH * 2);
         vm.prank(operator);
-        dvp.propose(ID, alice, bob, bondAmount, cashAmount, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, bondAmount, cashAmount, expiry);
         vm.prank(alice);
         dvp.affirm(ID);
         vm.prank(bob);

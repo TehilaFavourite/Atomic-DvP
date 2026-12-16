@@ -50,6 +50,11 @@ contract DvP is AgentRole {
 
     mapping(bytes32 id => Instruction) private _instructions;
 
+    /// @notice The instruction an order was used for, or zero if the order has never been
+    ///         used. An order backs at most one instruction, ever: the entry is not cleared
+    ///         when that instruction is cancelled or expires.
+    mapping(bytes32 orderId => bytes32 instructionId) public instructionOfOrder;
+
     /// @notice Emitted when an instruction is created.
     event InstructionProposed(
         bytes32 indexed id,
@@ -60,6 +65,9 @@ contract DvP is AgentRole {
         uint64 expiry,
         address proposer
     );
+
+    /// @notice Emitted with `InstructionProposed`: the two orders the instruction consumes.
+    event OrdersConsumed(bytes32 indexed id, bytes32 indexed sellOrderId, bytes32 indexed buyOrderId);
 
     /// @notice Emitted when `party` affirms. `fullyAffirmed` is true once both have.
     event InstructionAffirmed(bytes32 indexed id, address indexed party, bool fullyAffirmed);
@@ -87,6 +95,12 @@ contract DvP is AgentRole {
 
     /// @notice An instruction with this id already exists (in any state).
     error InstructionExists(bytes32 id);
+
+    /// @notice An order id was zero.
+    error ZeroOrderId();
+
+    /// @notice The order already backs instruction `instructionId` and cannot back another.
+    error OrderAlreadyUsed(bytes32 orderId, bytes32 instructionId);
 
     /// @notice The instruction is not in a state that allows this action.
     error WrongState(bytes32 id, State current);
@@ -127,15 +141,31 @@ contract DvP is AgentRole {
     /// @dev The id is chosen by the caller and can never be reused, in any state. The
     ///      settlement service derives it from the matched orders, so a retry or restart
     ///      that proposes the same trade again reverts instead of creating a duplicate.
+    ///      Each order id is also single-use, independently of the instruction id: an order
+    ///      that has backed one instruction can never back another, whatever became of the
+    ///      first. That holds even if the service re-matches the order with a different
+    ///      counterparty, which would produce a different instruction id. An order that was
+    ///      proposed and then cancelled or expired is spent; the party places a new order.
+    ///      The contract does not check what an order id commits to. It is an opaque
+    ///      reference; the parties' own `affirm` calls are their consent to the terms.
     /// @param id Unique reference for this trade.
+    /// @param sellOrderId The seller's order this instruction fills. Single-use, non-zero.
+    /// @param buyOrderId The buyer's order this instruction fills. Single-use, non-zero.
     /// @param seller Account delivering bonds.
     /// @param buyer Account paying cash.
     /// @param bondAmount Number of bonds.
     /// @param cashAmount Cash in minor units.
     /// @param expiry Unix time from which the instruction can no longer be affirmed or settled.
-    function propose(bytes32 id, address seller, address buyer, uint256 bondAmount, uint256 cashAmount, uint64 expiry)
-        external
-    {
+    function propose(
+        bytes32 id,
+        bytes32 sellOrderId,
+        bytes32 buyOrderId,
+        address seller,
+        address buyer,
+        uint256 bondAmount,
+        uint256 cashAmount,
+        uint64 expiry
+    ) external {
         if (msg.sender != seller && msg.sender != buyer && !isAgent[msg.sender]) {
             revert NotPartyOrOperator(msg.sender);
         }
@@ -144,6 +174,9 @@ contract DvP is AgentRole {
         if (expiry <= block.timestamp) revert ExpiryNotInFuture(expiry);
         Instruction storage ins = _instructions[id];
         if (ins.state != State.None) revert InstructionExists(id);
+        _consumeOrder(sellOrderId, id);
+        // A sell order and a buy order with the same id fail here: the id was just consumed.
+        _consumeOrder(buyOrderId, id);
 
         ins.seller = seller;
         ins.buyer = buyer;
@@ -153,6 +186,16 @@ contract DvP is AgentRole {
         ins.state = State.Proposed;
 
         emit InstructionProposed(id, seller, buyer, bondAmount, cashAmount, expiry, msg.sender);
+        emit OrdersConsumed(id, sellOrderId, buyOrderId);
+    }
+
+    /// @dev Marks `orderId` as used by instruction `id`, or reverts if it is zero or was
+    ///      already used.
+    function _consumeOrder(bytes32 orderId, bytes32 id) private {
+        if (orderId == bytes32(0)) revert ZeroOrderId();
+        bytes32 usedBy = instructionOfOrder[orderId];
+        if (usedBy != bytes32(0)) revert OrderAlreadyUsed(orderId, usedBy);
+        instructionOfOrder[orderId] = id;
     }
 
     /// @notice Records the caller's agreement to the instruction's terms. When both parties

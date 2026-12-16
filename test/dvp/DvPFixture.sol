@@ -47,9 +47,18 @@ abstract contract DvPFixture is BondFixture {
         expiry = uint64(block.timestamp + 1 days);
     }
 
+    /// @dev Order ids for an instruction in these tests: unique per instruction id.
+    function _so(bytes32 id) internal pure returns (bytes32) {
+        return keccak256(abi.encode(id, "sell"));
+    }
+
+    function _bo(bytes32 id) internal pure returns (bytes32) {
+        return keccak256(abi.encode(id, "buy"));
+    }
+
     function _propose(bytes32 id) internal {
         vm.prank(operator);
-        dvp.propose(id, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(id, _so(id), _bo(id), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
     }
 
     function _proposeAndAffirm(bytes32 id) internal {

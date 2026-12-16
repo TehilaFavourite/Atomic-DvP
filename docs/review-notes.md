@@ -14,6 +14,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 6. M1 permissioning | Done |
 | 7. M6 invariants and faults | Done |
 | 8. M5 Rust service | Done |
+| 8b. Single-use order ids (fix after M5) | Done |
 | 9. M7 threat model and write-up | Done |
 
 ---
@@ -325,7 +326,7 @@ Invariant suites in the repo: `ValidatorSet` (5), `BondToken` (4), `TokenisedDep
   - `src/retry.rs`: `with_backoff`. `src/error.rs`: `ServiceError` (`thiserror`).
 - `script/DeploySystem.s.sol` and `scripts/deploy-system.sh`: deploy the bond, cash and DvP contracts to the live network, owned by the timelock, and onboard a demo seller and buyer.
 - `scripts/demo-settlement.sh`: the live proof. Run it with the network up.
-- 23 Rust unit tests (`cargo test` in `service/`), `cargo clippy --all-targets -- -D warnings` clean.
+- Rust unit tests (`cargo test` in `service/`; 23 at this commit, 35 after Step 8b), `cargo clippy --all-targets -- -D warnings` clean.
 
 ### Things to understand
 
@@ -351,6 +352,46 @@ Invariant suites in the repo: `ValidatorSet` (5), `BondToken` (4), `TokenisedDep
    Model answer: every fact the service needs is already on-chain, and the chain is the one place that cannot disagree with itself. A database would be a second source of truth to keep consistent across crashes. The cost is that matching must be deterministic from its inputs, and my orders file must be append-only: if earlier orders are edited, pairs can re-match under new ids. A production version would persist fills or consume an append-only order log.
 3. **What can an attacker do with the service's key?**
    Model answer: propose instructions. That is spam. They cannot affirm for a party, so nothing settles without both parties' own transactions, and `settle` is open to anyone already. They could also occupy the id of an expected trade with wrong terms; the service detects that and refuses to act, so the damage is a blocked trade. Compare that with a design where the service holds custody or can affirm: then the key would be worth the whole book.
+
+---
+
+## Step 8b: single-use order ids (fix after M5)
+
+### What was built
+
+A fix for a limitation in the first version of the service: if the orders file was reordered or edited between runs, an order that had already traded could be matched again under a new instruction id.
+
+- `src/dvp/DvP.sol`: `propose` takes `sellOrderId` and `buyOrderId`. `instructionOfOrder` records the instruction each order was used for, and `_consumeOrder` reverts with `OrderAlreadyUsed` on a second use. The record is never cleared.
+- `service/src/orders.rs`: `order_id` hashes the order's side, account, quantity, price and a 32-byte nonce. `trade_id` hashes the two order ids. `match_orders` sorts by price and id, so file position no longer matters, and fills orders whole.
+- `service/src/reconcile.rs`: `plan` reads from the contract which orders are used before matching.
+- Tests: nine `test_orderReuse_*` tests and `invariant_noOrderBacksTwoInstructions` (Solidity); 35 Rust tests including a seeded reorder-and-edit campaign; run 4 of `scripts/demo-settlement.sh`.
+
+Where this section disagrees with Step 8 above (named order ids, partial fills, "append-only"), this section is current.
+
+### Things to understand
+
+1. **Idempotent per pair is not idempotent per order.** The first design could never create the same *instruction* twice. It could create two different instructions that both used the same order. The bug was in what the id stood for.
+2. **The guard is in the contract (`DvP._consumeOrder`).** The service's `plan` is a courtesy that avoids sending transactions that would revert. If the service were wrong, or replaced by a hostile proposer, the contract would still refuse.
+3. **The id commits to the contents (`orders::order_id`).** There is no name to keep stable and no position to depend on. Same contents and nonce: same order. Any change: a different order. The nonce is what lets a trader place the same terms twice on purpose.
+4. **Spent means spent.** `instructionOfOrder` is not cleared on cancel or expiry. That costs convenience (the party must place a new order) and buys a rule with no exceptions to reason about.
+5. **What it does not do.** Orders are unsigned and the contract does not check what an id commits to. It guarantees an id is used once. It does not know who placed the order, and it cannot tell that an edited order was "meant" to be the old one.
+
+### What would break if done differently
+
+- Clearing the record when an instruction is cancelled would let a proposer cycle an order through cancel and re-propose forever, and "used once" would become "used once at a time", which needs a proof about every state transition.
+- Keeping fills in a service database protects only against that service, and is wrong after a restore from backup.
+- Leaving the nonce out would make two identical orders from the same trader the same order, so the second could never trade.
+- Hashing variable-length fields without fixed widths or separators would let two different orders share a preimage.
+- Matching in file order would still be safe with the contract guard, but a rerun on a reordered file would plan different trades and waste a run discovering they are spent.
+
+### Interview questions
+
+1. **You said the service was idempotent. Then you found it could fill an order twice. What was wrong?**
+   Model answer: the idempotency key was the pair of orders, not the order. A restart with the same file always produced the same pairs and the same instruction ids, so my tests passed. But if the file changed between runs, a settled order could be paired with a different counter-order and get a fresh id. I fixed it at the layer that can enforce it: the contract now records every order id it has seen and refuses a second instruction for it. Then I made order ids a hash of the order's contents and a nonce, so there is nothing positional left, and made the service read used orders from the chain before matching.
+2. **Why enforce it in the contract and not in the service?**
+   Model answer: the service is one client. A party can propose directly, a second operator could be appointed, and the service itself can have bugs or be restored from an old state. A rule that must hold against all of those belongs where every proposal passes. It also fits the design: the service has no database, so the chain is the only place a fill record could live without creating a second source of truth.
+3. **What did you give up?**
+   Model answer: partial fills, and reuse of an order after a cancelled trade. To keep partial fills the contract would have to track filled quantity against the order's size, and to know the size it must verify the order itself, which means signed orders checked on-chain. That is the right next step for a real venue, and it would also fix the remaining gap that anyone who may propose and knows an order id can spend it. For this project I took the rule that needs one mapping and no trust in the proposer.
 
 ---
 

@@ -7,16 +7,23 @@
 # Requires scripts/deploy-system.sh to have completed. Each run uses fresh order ids, so the
 # script can be repeated.
 #
-#   1. The service matches one sell order against two buy orders: trade A (6 bonds) and
-#      trade B (4 bonds). First run: it proposes both and stops, because nobody has affirmed.
+#   1. Four orders: sell A and buy A (6 bonds), sell B and buy B (4 bonds). First run: the
+#      service proposes trade A and trade B and stops, because nobody has affirmed.
 #   2. Seller and buyer affirm trade A. For trade B the seller affirms, then the buyer
 #      cancels: a party changing its mind after the other has affirmed.
 #   3. Second run (a restart): the service settles trade A and leaves trade B alone.
 #      Balances move by exactly trade A.
 #   4. Third run (another restart): nothing is sent. The operator's nonce and every balance
 #      are unchanged.
-#   5. A direct second settle of trade A reverts with WrongState.
-#   6. With the node unreachable the service retries with backoff, then exits with an error
+#   5. The orders file is reordered and edited: buy A is replaced by a new buy on the same
+#      terms, and buy B's price is changed. Fourth run: sell A and sell B are already used,
+#      so nothing is proposed and nothing moves. Proposing by hand with a used order id
+#      reverts with OrderAlreadyUsed.
+#   6. A new sell order is added. Fifth run: it matches the edited buy B as a new
+#      instruction, which is only Proposed: an edited order is a new order and needs the
+#      parties to affirm again.
+#   7. A direct second settle of trade A reverts with WrongState.
+#   8. With the node unreachable the service retries with backoff, then exits with an error
 #      and sends nothing.
 set -euo pipefail
 # shellcheck source=scripts/lib/common.sh
@@ -37,12 +44,22 @@ RUN_ID="$(date +%s)"
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 ORDERS="$WORK/orders.json"
-jq -n --arg s "$SELLER" --arg b "$BUYER" --arg run "$RUN_ID" \
-  --argjson price "$PRICE" --argjson a "$QTY_A" --argjson bq "$QTY_B" '[
-    {id: ("sell-" + $run),   side: "sell", account: $s, quantity: ($a + $bq), price: $price},
-    {id: ("buy-a-" + $run),  side: "buy",  account: $b, quantity: $a,         price: ($price + 50)},
-    {id: ("buy-b-" + $run),  side: "buy",  account: $b, quantity: $bq,        price: $price}
-  ]' >"$ORDERS"
+
+# A fresh 32-byte nonce: what makes an order unique even if its terms repeat.
+new_nonce() { printf '0x%s' "$(od -An -tx1 -N32 /dev/urandom | tr -d ' \n')"; }
+# order <ref> <side> <account> <quantity> <price> [nonce]: one order as JSON.
+order() {
+  jq -n --arg ref "$1-$RUN_ID" --arg side "$2" --arg account "$3" --argjson quantity "$4" \
+    --argjson price "$5" --arg nonce "${6:-$(new_nonce)}" \
+    '{ref: $ref, side: $side, account: $account, quantity: $quantity, price: $price, nonce: $nonce}'
+}
+SELL_A="$(order sell-a sell "$SELLER" "$QTY_A" "$PRICE")"
+BUY_A="$(order buy-a buy "$BUYER" "$QTY_A" $((PRICE + 50)))"
+SELL_B="$(order sell-b sell "$SELLER" "$QTY_B" "$PRICE")"
+BUY_B="$(order buy-b buy "$BUYER" "$QTY_B" "$PRICE")"
+# write_orders <order json>...: replace the orders file with these orders, in this sequence.
+write_orders() { printf '%s\n' "$@" | jq -s '.' >"$ORDERS"; }
+write_orders "$SELL_A" "$BUY_A" "$SELL_B" "$BUY_B"
 
 step "Build the settlement service"
 cargo build --release --quiet --manifest-path "$ROOT/service/Cargo.toml"
@@ -56,10 +73,17 @@ snapshot() { echo "$(balance "$BOND" "$SELLER") $(balance "$BOND" "$BUYER") $(ba
 
 DRY="$(service --dry-run)"
 echo "$DRY"
-ID_A="$(awk -v o="buy=buy-a-$RUN_ID" '$2 == "trade" && $5 == o {print $3}' <<<"$DRY")"
-ID_B="$(awk -v o="buy=buy-b-$RUN_ID" '$2 == "trade" && $5 == o {print $3}' <<<"$DRY")"
+# trade_id <service output> <sell ref> <buy ref>, order_id <service output> <ref>
+trade_id() { awk -v s="sell=$2-$RUN_ID" -v b="buy=$3-$RUN_ID" '$2 == "trade" && $4 == s && $5 == b {print $3}' <<<"$1"; }
+order_id() { awk -v r="ref=$2-$RUN_ID" '$2 == "order" && $4 == r {print $3}' <<<"$1"; }
+ID_A="$(trade_id "$DRY" sell-a buy-a)"
+ID_B="$(trade_id "$DRY" sell-b buy-b)"
 [[ "$ID_A" =~ ^0x[0-9a-f]{64}$ && "$ID_B" =~ ^0x[0-9a-f]{64}$ ]] || die "could not read trade ids from the dry run"
+ORDER_SELL_A="$(order_id "$DRY" sell-a)"
+ORDER_BUY_A="$(order_id "$DRY" buy-a)"
+[[ "$ORDER_SELL_A" =~ ^0x[0-9a-f]{64}$ ]] || die "could not read order ids from the dry run"
 expect "dry run touches nothing: trade A state" "$(state_of "$ID_A")" "0"
+expect "sell A is unused" "$(cast call "$DVP" 'instructionOfOrder(bytes32)(bytes32)' "$ORDER_SELL_A")" "$ZERO_BYTES32"
 
 read -r BOND_S0 BOND_B0 CASH_S0 CASH_B0 <<<"$(snapshot)"
 echo "before: seller bonds=$BOND_S0 cash=$CASH_S0, buyer bonds=$BOND_B0 cash=$CASH_B0"
@@ -101,11 +125,56 @@ expect "balances unchanged" "$(snapshot)" "$AFTER"
 grep -q "result $ID_A Settled proposedNow=false settledNow=false" <<<"$OUT3" || die "run 3 did not report trade A as already settled"
 ok "run 3 reports trade A as already settled"
 
+step "Run 4: the orders file is reordered and edited; no order fills twice"
+# Buy A is deleted and a new buy on the same terms takes its place. Matching on the file
+# alone would pair it with sell A, which has already settled. Buy B's price is raised,
+# keeping its nonce: matching on the file alone would pair it with sell B, whose trade was
+# cancelled. The file is also written in a different sequence.
+BUY_A2="$(order buy-a2 buy "$BUYER" "$QTY_A" $((PRICE + 50)))"
+BUY_B_EDITED="$(jq --argjson p $((PRICE + 50)) '.price = $p' <<<"$BUY_B")"
+write_orders "$BUY_B_EDITED" "$BUY_A2" "$SELL_B" "$SELL_A"
+FILE_ONLY="$(service --dry-run)"
+ID_A2="$(trade_id "$FILE_ONLY" sell-a buy-a2)"
+[[ "$ID_A2" =~ ^0x[0-9a-f]{64}$ && "$ID_A2" != "$ID_A" ]] || die "expected the file alone to re-match sell A under a new trade id"
+ok "from the file alone, sell A would be matched again, as $ID_A2"
+ORDER_BUY_A2="$(order_id "$FILE_ONLY" buy-a2)"
+NONCE_BEFORE="$(nonce_of "$OPERATOR")"
+OUT4="$(service --max-wait-secs 60)"
+echo "$OUT4"
+grep -q "order $ORDER_SELL_A (sell-a-$RUN_ID) already used by instruction $ID_A; left out" <<<"$OUT4" \
+  || die "run 4 did not leave out the used sell order"
+grep -q "^info  0 trades$" <<<"$OUT4" || die "run 4 planned a trade"
+ok "the service left out the used orders and planned no trade"
+expect "operator nonce unchanged (no transaction sent)" "$(nonce_of "$OPERATOR")" "$NONCE_BEFORE"
+expect "re-matched trade does not exist" "$(state_of "$ID_A2")" "0"
+expect "balances unchanged" "$(snapshot)" "$AFTER"
+expect "sell A still belongs to trade A" "$(cast call "$DVP" 'instructionOfOrder(bytes32)(bytes32)' "$ORDER_SELL_A")" "$ID_A"
+# The contract is what guarantees it: proposing the re-match by hand is refused.
+out="$(reverts "$OPERATOR" "$DVP" 'propose(bytes32,bytes32,bytes32,address,address,uint256,uint256,uint64)' \
+  "$ID_A2" "$ORDER_SELL_A" "$ORDER_BUY_A2" "$SELLER" "$BUYER" "$QTY_A" "$CASH_A" 9999999999)" \
+  || die "proposing with a used order id did not revert"
+grep -q "0x$(cast sig 'OrderAlreadyUsed(bytes32,bytes32)' | sed 's/^0x//')" <<<"$out" || die "expected OrderAlreadyUsed, got: $out"
+ok "the contract refuses a second instruction for sell A (OrderAlreadyUsed)"
+
+step "Run 5: a new sell order matches the edited buy as a new instruction, which needs consent"
+SELL_C="$(order sell-c sell "$SELLER" "$QTY_B" "$PRICE")"
+write_orders "$SELL_C" "$BUY_B_EDITED" "$BUY_A2" "$SELL_B" "$SELL_A"
+rc=0
+OUT5="$(service --max-wait-secs 6)" || rc=$?
+echo "$OUT5"
+ID_C="$(trade_id "$OUT5" sell-c buy-b)"
+[[ "$ID_C" =~ ^0x[0-9a-f]{64}$ ]] || die "expected the new sell to match the edited buy"
+expect "service exit code (2 = waiting on the parties)" "$rc" "2"
+expect "the new instruction is only Proposed" "$(state_of "$ID_C")" "1"
+expect "balances unchanged" "$(snapshot)" "$AFTER"
+send_as seller "$DVP" 'cancel(bytes32)' "$ID_C" >/dev/null
+ok "seller cancelled the new instruction; the demo leaves nothing pending"
+
 step "A direct second settle reverts"
 out="$(reverts "$OPERATOR" "$DVP" 'settle(bytes32)' "$ID_A")" || die "second settle did not revert"
 ok "second settle rejected: $out"
-out="$(reverts "$OPERATOR" "$DVP" 'propose(bytes32,address,address,uint256,uint256,uint64)' \
-  "$ID_A" "$SELLER" "$BUYER" "$QTY_A" "$CASH_A" 9999999999)" || die "re-propose did not revert"
+out="$(reverts "$OPERATOR" "$DVP" 'propose(bytes32,bytes32,bytes32,address,address,uint256,uint256,uint64)' \
+  "$ID_A" "$ORDER_SELL_A" "$ORDER_BUY_A" "$SELLER" "$BUYER" "$QTY_A" "$CASH_A" 9999999999)" || die "re-propose did not revert"
 ok "the same trade id cannot be proposed again: $out"
 
 step "Node unreachable: retry with backoff, then fail without sending"
@@ -119,4 +188,4 @@ ok "retried $RETRIES times before giving up"
 expect "balances unchanged" "$(snapshot)" "$AFTER"
 
 echo
-echo "Settlement demo passed: trade A settled exactly once across three runs."
+echo "Settlement demo passed: trade A settled exactly once across five runs, and no order was used twice."

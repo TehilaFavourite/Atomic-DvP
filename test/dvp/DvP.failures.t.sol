@@ -317,7 +317,7 @@ contract DvPFailuresTest is DvPFixture {
         dvp.settle(ID);
         vm.prank(operator);
         vm.expectRevert(abi.encodeWithSelector(DvP.InstructionExists.selector, ID));
-        dvp.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         _assertSettledOnce();
     }
 
@@ -340,7 +340,7 @@ contract DvPFailuresTest is DvPFixture {
         bond.approve(address(dvp2), type(uint256).max);
 
         vm.prank(alice);
-        dvp2.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp2.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.prank(alice);
         dvp2.affirm(ID);
         vm.prank(bob);
@@ -425,7 +425,7 @@ contract DvPFailuresTest is DvPFixture {
         FalseReturningToken bad = new FalseReturningToken();
         DvP dvp2 = new DvP(governance, ITransferFrom(address(bad)), ITransferFrom(address(cash)));
         vm.prank(alice);
-        dvp2.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp2.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.prank(alice);
         dvp2.affirm(ID);
         vm.prank(bob);
@@ -442,7 +442,7 @@ contract DvPFailuresTest is DvPFixture {
         FalseReturningToken bad = new FalseReturningToken();
         DvP dvp2 = new DvP(governance, ITransferFrom(address(good)), ITransferFrom(address(bad)));
         vm.prank(alice);
-        dvp2.propose(ID, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+        dvp2.propose(ID, _so(ID), _bo(ID), alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
         vm.prank(alice);
         dvp2.affirm(ID);
         vm.prank(bob);
@@ -452,5 +452,110 @@ contract DvPFailuresTest is DvPFixture {
         dvp2.settle(ID);
         assertEq(good.calls(), 0, "first leg rolled back");
         assertEq(uint8(dvp2.getInstruction(ID).state), uint8(DvP.State.Affirmed));
+    }
+
+    // --- an order used twice ------------------------------------------------------------------
+    // The settlement service re-matching an order (after its orders file was reordered or
+    // edited) produces a new instruction id. The order ids are what stop a second fill.
+
+    bytes32 internal constant ID2 = keccak256("re-matched trade");
+    bytes32 internal constant SELL_ORDER = keccak256("sell order");
+    bytes32 internal constant BUY_ORDER = keccak256("buy order");
+    bytes32 internal constant OTHER_ORDER = keccak256("another order");
+
+    function _proposeWithOrders(bytes32 id, bytes32 sellOrder, bytes32 buyOrder) internal {
+        vm.prank(operator);
+        dvp.propose(id, sellOrder, buyOrder, alice, bob, BOND_AMOUNT, CASH_AMOUNT, expiry);
+    }
+
+    function test_orderReuse_sellOrderCannotBackASecondInstruction() public {
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, SELL_ORDER, ID));
+        _proposeWithOrders(ID2, SELL_ORDER, OTHER_ORDER);
+        assertEq(uint8(dvp.stateOf(ID2)), uint8(DvP.State.None));
+        assertEq(dvp.instructionOfOrder(OTHER_ORDER), bytes32(0), "the fresh order was not consumed by the failed call");
+    }
+
+    function test_orderReuse_buyOrderCannotBackASecondInstruction() public {
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, BUY_ORDER, ID));
+        _proposeWithOrders(ID2, OTHER_ORDER, BUY_ORDER);
+        assertEq(dvp.instructionOfOrder(OTHER_ORDER), bytes32(0));
+    }
+
+    function test_orderReuse_rejectedAfterSettlement() public {
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+        vm.prank(alice);
+        dvp.affirm(ID);
+        vm.prank(bob);
+        dvp.affirm(ID);
+        dvp.settle(ID);
+        uint256 aliceBonds = bond.balanceOf(alice);
+        uint256 bobCash = cash.balanceOf(bob);
+
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, SELL_ORDER, ID));
+        _proposeWithOrders(ID2, SELL_ORDER, OTHER_ORDER);
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, BUY_ORDER, ID));
+        _proposeWithOrders(ID2, OTHER_ORDER, BUY_ORDER);
+
+        // With no second instruction there is nothing to affirm or settle.
+        vm.expectRevert(abi.encodeWithSelector(DvP.WrongState.selector, ID2, DvP.State.None));
+        dvp.settle(ID2);
+        assertEq(bond.balanceOf(alice), aliceBonds);
+        assertEq(cash.balanceOf(bob), bobCash);
+    }
+
+    function test_orderReuse_rejectedAfterCancel() public {
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+        vm.prank(bob);
+        dvp.cancel(ID);
+
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, SELL_ORDER, ID));
+        _proposeWithOrders(ID2, SELL_ORDER, OTHER_ORDER);
+        assertEq(dvp.instructionOfOrder(SELL_ORDER), ID, "a cancelled instruction still holds its orders");
+    }
+
+    function test_orderReuse_rejectedAfterExpiry() public {
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+        vm.warp(expiry);
+        dvp.expire(ID);
+        uint64 later = uint64(block.timestamp + 1 days);
+
+        vm.prank(operator);
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, BUY_ORDER, ID));
+        dvp.propose(ID2, OTHER_ORDER, BUY_ORDER, alice, bob, BOND_AMOUNT, CASH_AMOUNT, later);
+    }
+
+    function test_orderReuse_sameOrderOnBothSidesRejected() public {
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, SELL_ORDER, ID));
+        _proposeWithOrders(ID, SELL_ORDER, SELL_ORDER);
+        assertEq(dvp.instructionOfOrder(SELL_ORDER), bytes32(0));
+    }
+
+    function test_orderReuse_zeroOrderIdRejected() public {
+        vm.expectRevert(DvP.ZeroOrderId.selector);
+        _proposeWithOrders(ID, bytes32(0), BUY_ORDER);
+        vm.expectRevert(DvP.ZeroOrderId.selector);
+        _proposeWithOrders(ID, SELL_ORDER, bytes32(0));
+    }
+
+    function test_orderReuse_recordsAndAnnouncesTheOrders() public {
+        vm.expectEmit(true, true, true, true, address(dvp));
+        emit DvP.OrdersConsumed(ID, SELL_ORDER, BUY_ORDER);
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+        assertEq(dvp.instructionOfOrder(SELL_ORDER), ID);
+        assertEq(dvp.instructionOfOrder(BUY_ORDER), ID);
+    }
+
+    function testFuzz_orderReuse_noSecondInstructionForEitherOrder(bytes32 id2, bytes32 fresh, bool reuseSell) public {
+        vm.assume(id2 != ID && fresh != bytes32(0) && fresh != SELL_ORDER && fresh != BUY_ORDER);
+        _proposeWithOrders(ID, SELL_ORDER, BUY_ORDER);
+
+        bytes32 spent = reuseSell ? SELL_ORDER : BUY_ORDER;
+        vm.expectRevert(abi.encodeWithSelector(DvP.OrderAlreadyUsed.selector, spent, ID));
+        if (reuseSell) _proposeWithOrders(id2, SELL_ORDER, fresh);
+        else _proposeWithOrders(id2, fresh, BUY_ORDER);
     }
 }

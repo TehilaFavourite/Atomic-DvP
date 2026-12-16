@@ -113,6 +113,8 @@ contract SystemHandler is Test {
         vm.prank(operator);
         try dvp.propose(
             id,
+            keccak256(abi.encode(id, "sell")),
+            keccak256(abi.encode(id, "buy")),
             _p(s),
             _p(b),
             bound(bondAmt, 1, 40),
@@ -197,7 +199,14 @@ contract SystemHandler is Test {
         bytes32 id = keccak256(abi.encode("trade", ids.length));
         vm.prank(operator);
         dvp.propose(
-            id, seller, buyer, bound(bondAmt, 1, 40), bound(cashAmt, 1, 20_000_00), uint64(block.timestamp + 1 days)
+            id,
+            keccak256(abi.encode(id, "sell")),
+            keccak256(abi.encode(id, "buy")),
+            seller,
+            buyer,
+            bound(bondAmt, 1, 40),
+            bound(cashAmt, 1, 20_000_00),
+            uint64(block.timestamp + 1 days)
         );
         ids.push(id);
         vm.prank(seller);

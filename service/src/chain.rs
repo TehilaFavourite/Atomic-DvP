@@ -8,7 +8,6 @@ use alloy::primitives::{Address, B256};
 use alloy::providers::{DynProvider, PendingTransactionError, Provider, ProviderBuilder};
 use alloy::rpc::types::BlockNumberOrTag;
 use alloy::signers::local::PrivateKeySigner;
-use alloy::sol;
 use alloy::transports::{RpcError, TransportErrorKind};
 
 use crate::error::ServiceError;
@@ -16,40 +15,51 @@ use crate::orders::Trade;
 use crate::reconcile::{InstructionState, Ledger, Terms};
 use crate::retry::{with_backoff, Backoff};
 
-sol! {
-    #[sol(rpc)]
-    #[derive(Debug)]
-    contract DvP {
-        enum State { None, Proposed, Affirmed, Settled, Cancelled, Expired }
+/// Generated bindings for the DvP contract.
+mod bindings {
+    // `propose` takes eight arguments on-chain, so the generated Rust method does too.
+    #![allow(clippy::too_many_arguments)]
+    use alloy::sol;
 
-        struct Instruction {
-            address seller;
-            uint64 expiry;
-            State state;
-            bool sellerAffirmed;
-            bool buyerAffirmed;
-            address buyer;
-            uint256 bondAmount;
-            uint256 cashAmount;
+    sol! {
+        #[sol(rpc)]
+        #[derive(Debug)]
+        contract DvP {
+            enum State { None, Proposed, Affirmed, Settled, Cancelled, Expired }
+
+            struct Instruction {
+                address seller;
+                uint64 expiry;
+                State state;
+                bool sellerAffirmed;
+                bool buyerAffirmed;
+                address buyer;
+                uint256 bondAmount;
+                uint256 cashAmount;
+            }
+
+            error InvalidParties();
+            error ZeroAmount();
+            error ExpiryNotInFuture(uint64 expiry);
+            error InstructionExists(bytes32 id);
+            error ZeroOrderId();
+            error OrderAlreadyUsed(bytes32 orderId, bytes32 instructionId);
+            error WrongState(bytes32 id, State current);
+            error InstructionPastExpiry(bytes32 id, uint64 expiry);
+            error NotPartyOrOperator(address caller);
+            error BondLegFailed(bytes32 id, bytes reason);
+            error CashLegFailed(bytes32 id, bytes reason);
+
+            function propose(bytes32 id, bytes32 sellOrderId, bytes32 buyOrderId, address seller, address buyer, uint256 bondAmount, uint256 cashAmount, uint64 expiry) external;
+            function settle(bytes32 id) external;
+            function getInstruction(bytes32 id) external view returns (Instruction memory);
+            function stateOf(bytes32 id) external view returns (State);
+            function instructionOfOrder(bytes32 orderId) external view returns (bytes32);
+            function isAgent(address account) external view returns (bool);
         }
-
-        error InvalidParties();
-        error ZeroAmount();
-        error ExpiryNotInFuture(uint64 expiry);
-        error InstructionExists(bytes32 id);
-        error WrongState(bytes32 id, State current);
-        error InstructionPastExpiry(bytes32 id, uint64 expiry);
-        error NotPartyOrOperator(address caller);
-        error BondLegFailed(bytes32 id, bytes reason);
-        error CashLegFailed(bytes32 id, bytes reason);
-
-        function propose(bytes32 id, address seller, address buyer, uint256 bondAmount, uint256 cashAmount, uint64 expiry) external;
-        function settle(bytes32 id) external;
-        function getInstruction(bytes32 id) external view returns (Instruction memory);
-        function stateOf(bytes32 id) external view returns (State);
-        function isAgent(address account) external view returns (bool);
     }
 }
+use bindings::DvP;
 
 /// Gas price for every transaction. The network is a free-gas chain (see docs/decisions.md);
 /// setting it also makes `alloy` build legacy transactions, as the deployment scripts do.
@@ -165,6 +175,16 @@ impl Ledger for DvpClient {
         })
     }
 
+    async fn order_instruction(&self, order: B256) -> Result<Option<B256>, ServiceError> {
+        let instruction = self
+            .dvp
+            .instructionOfOrder(order)
+            .call()
+            .await
+            .map_err(contract)?;
+        Ok((!instruction.is_zero()).then_some(instruction))
+    }
+
     async fn now(&self) -> Result<u64, ServiceError> {
         let block = self
             .dvp
@@ -181,6 +201,8 @@ impl Ledger for DvpClient {
             .dvp
             .propose(
                 trade.id,
+                trade.sell_order,
+                trade.buy_order,
                 trade.seller,
                 trade.buyer,
                 trade.bond_amount,

@@ -100,13 +100,13 @@ stateDiagram-v2
 
 `settle` pulls bonds from seller to buyer and cash from buyer to seller using allowances the parties granted beforehand. The contract never holds either asset. If either leg fails for any reason, the transaction reverts and the other leg is undone; the error says which leg failed and carries the token's own reason. The instruction stays `Affirmed` and can be retried until it expires.
 
-Every instruction has a caller-chosen id that can never be reused. That is what makes retries safe.
+Every instruction has a caller-chosen id that can never be reused. That is what makes retries safe. Every instruction also names the two orders it fills, and an order id can be used once, ever: an order that has backed one instruction cannot back another, even one with a different id.
 
 ### The settlement service
 
 [service/](service/) is a Rust program built on `alloy`. It matches buy and sell orders, proposes each match as an instruction, waits for both parties to affirm on-chain, and submits settlement.
 
-It keeps no database. On every pass it reads each instruction's state from the contract and takes the one step that state calls for. Trade ids are derived from the matched order ids, so the same match is always the same instruction. A restart, a crash between steps or a lost response all resume from what the chain says.
+It keeps no database. An order's id is a hash of its contents and a random nonce, and a trade's id is a hash of its two order ids. Before matching, the service asks the contract which orders have already been used and leaves them out; on every pass it reads each instruction's state and takes the one step that state calls for. A restart, a crash between steps or a lost response all resume from what the chain says, and reordering or editing the orders file between runs cannot fill an order twice.
 
 The service holds one key, which can only propose. It cannot affirm for a party or move anyone's assets.
 
@@ -126,6 +126,7 @@ Each of these is recorded with its context in [docs/decisions.md](docs/decisions
 | Compliance | One contract, fixed stateless rules | **Modular compliance with transfer hooks**: needed only for stateful rules such as holder counts. |
 | Network access | Besu's file-based allowlists | **Onchain permissioning**: no longer present in the Besu version used. |
 | Gas | Free | **Pre-funding every account**: fees do no useful work on a permissioned network. |
+| An order matched twice | Order ids are single-use in the contract | **A fill record in the service**: a second source of truth, and no protection against another proposer. **Tracking filled quantity on-chain**: keeps partial fills, but the contract would have to verify signed orders to know their size. |
 | Service state | None; the chain is the record | **A local database**: a second source of truth that can disagree with the chain after a crash. |
 | Safe contracts | Published artifacts, verified by code hash | **Compiling Safe locally**: a different compiler setting would produce bytecode that matches nothing published. |
 
@@ -133,11 +134,11 @@ Each of these is recorded with its context in [docs/decisions.md](docs/decisions
 
 | Layer | What | Where |
 | --- | --- | --- |
-| Unit and fuzz | 198 Foundry tests in 14 suites, covering every contract | [test/](test/) |
-| Named failure cases | 30 tests, one or more per way settlement can fail: expiry, insufficient cash, compliance failing at settlement time, double settlement, cancelling after affirming, a token returning `false` | [test/dvp/DvP.failures.t.sol](test/dvp/DvP.failures.t.sol) |
-| Invariants | 24 invariants in 5 suites, checked after every call in long random sequences | [test/invariant/](test/invariant/) |
+| Unit and fuzz | 207 Foundry tests in 14 suites, covering every contract | [test/](test/) |
+| Named failure cases | 39 tests, one or more per way settlement can fail: expiry, insufficient cash, compliance failing at settlement time, double settlement, cancelling after affirming, a token returning `false`, an order used twice | [test/dvp/DvP.failures.t.sol](test/dvp/DvP.failures.t.sol) |
+| Invariants | 25 invariants in 5 suites, checked after every call in long random sequences | [test/invariant/](test/invariant/) |
 | Governance | The timelock and Safe flow against the validator set, including rejected paths | [test/governance/](test/governance/), [scripts/deploy-governance.sh](scripts/deploy-governance.sh) |
-| Service | 23 Rust tests: matching, id derivation, the state-to-action rule, and an in-memory ledger that drops responses after the write took effect | [service/src/](service/src/) |
+| Service | 35 Rust tests: order ids, matching, the state-to-action rule, an in-memory ledger that drops responses after the write took effect, and seeded campaigns that reorder and edit the orders file between runs | [service/src/](service/src/) |
 | Live network | Scripts that run against the real four-node network and assert results | [scripts/](scripts/) |
 
 The invariants that matter most:
@@ -145,6 +146,7 @@ The invariants that matter most:
 - The supply of each token equals what was minted minus what was burned, and equals the sum of balances.
 - No instruction ever settles one leg without the other.
 - An expired instruction never settles. Nothing settles twice.
+- No order ever backs two instructions.
 - The DvP contract never holds assets.
 - Only verified wallets are ever credited with bonds; unapproved accounts can never pay cash.
 - The validator set always has between 4 and 32 distinct, non-zero members, and only its owner changes it.
@@ -156,7 +158,7 @@ Live scripts and what they showed:
 - [scripts/fault-validators.sh](scripts/fault-validators.sh): with one validator stopped the chain continues; with two it halts on a single agreed head, and a submitted transaction waits; when a validator returns the chain resumes and the transaction is mined.
 - [scripts/integration-validator5.sh](scripts/integration-validator5.sh): a fifth validator is added through governance after it has synced, proposes a block, and is removed.
 - [scripts/test-permissioning.sh](scripts/test-permissioning.sh): an unlisted account is refused by every node; an unlisted node gets no peers.
-- [scripts/demo-settlement.sh](scripts/demo-settlement.sh): the service runs three times around the parties' affirmations. One trade settles exactly once, a cancelled trade is left alone, and the third run sends no transaction at all.
+- [scripts/demo-settlement.sh](scripts/demo-settlement.sh): the service runs five times. One trade settles exactly once, a cancelled trade is left alone, and a rerun sends no transaction at all. Then the orders file is reordered and edited so that, from the file alone, a settled order would be matched again: the service proposes nothing, and proposing it by hand is refused by the contract.
 
 Two findings came out of testing rather than design:
 
@@ -174,7 +176,7 @@ The full analysis is in [docs/threat-model.md](docs/threat-model.md). The main p
 - **No privacy.** Every validator and participant can read every balance and trade.
 - **Four validators tolerate one fault.** Two offline halt the chain; two malicious break its safety guarantee.
 - **Account permissioning has gaps**: it is not re-checked on blocks from other validators, the allowlist is a static file, and EIP-7702 side-steps it.
-- **The service is minimal.** Orders come from an unsigned JSON file that must be treated as append-only, matching is first-come rather than a real price-time order book, and there is one bond and one cash token per DvP contract with no batch settlement.
+- **The service is minimal.** Orders come from an unsigned JSON file, so the contract cannot tell who placed an order; an order fills whole or not at all, with no partial fills; an order whose trade was cancelled or expired is spent and must be placed again; and there is one bond and one cash token per DvP contract with no batch settlement.
 - **No monitoring or alerting**, and the mutation checks are manual.
 
 ## Running it
@@ -205,7 +207,7 @@ Then, in order:
 
 ```sh
 scripts/deploy-governance.sh        # Safe, timelock, ownership handover
-scripts/deploy-system.sh            # bond, cash, DvP, demo seller and buyer
+scripts/deploy-system.sh            # bond, cash, DvP, demo seller and buyer (--redeploy after a contract change)
 scripts/demo-settlement.sh          # the settlement service, end to end
 ```
 

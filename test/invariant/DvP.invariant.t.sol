@@ -32,6 +32,14 @@ contract DvPHandler is Test {
     mapping(bytes32 => uint256) public settleCount;
     mapping(bytes32 => DvP.State) public lastState;
 
+    /// @dev Order ids the random `propose` draws from. A small pool, so the same order is
+    ///      offered to several instructions and the single-use rule is actually exercised.
+    bytes32[] public orders;
+    /// @dev The first instruction each order was accepted for, as seen by this handler.
+    mapping(bytes32 => bytes32) public orderOwner;
+    bool public orderBackedTwoInstructions;
+    uint256 public orderReuseRejections;
+
     bool public settledPastExpiry;
     bool public settledWithoutBothAffirmations;
     bool public illegalTransition;
@@ -58,6 +66,23 @@ contract DvPHandler is Test {
         for (uint256 i = 0; i < 12; ++i) {
             ids.push(keccak256(abi.encode("trade", i)));
         }
+        for (uint256 i = 0; i < 20; ++i) {
+            orders.push(keccak256(abi.encode("order", i)));
+        }
+    }
+
+    function orderCount() external view returns (uint256) {
+        return orders.length;
+    }
+
+    /// @dev Records that `id` was accepted with these two orders; flags any order that had
+    ///      already been accepted for another instruction.
+    function _recordOrders(bytes32 id, bytes32 sellOrder, bytes32 buyOrder) internal {
+        if (orderOwner[sellOrder] != bytes32(0) || orderOwner[buyOrder] != bytes32(0) || sellOrder == buyOrder) {
+            orderBackedTwoInstructions = true;
+        }
+        orderOwner[sellOrder] = id;
+        orderOwner[buyOrder] = id;
     }
 
     function partyCount() external view returns (uint256) {
@@ -100,20 +125,36 @@ contract DvPHandler is Test {
 
     // --- lifecycle ----------------------------------------------------------------------------
 
-    function propose(uint256 idSeed, uint256 s, uint256 b, uint256 bondAmt, uint256 cashAmt, uint256 life)
-        external
-        checkTransitions
-    {
+    function propose(
+        uint256 idSeed,
+        uint256 orderSeed,
+        uint256 s,
+        uint256 b,
+        uint256 bondAmt,
+        uint256 cashAmt,
+        uint256 life
+    ) external checkTransitions {
+        bytes32 id = _id(idSeed);
+        // Hashed so the two picks are spread over the pool and independent of each other.
+        bytes32 sellOrder = orders[uint256(keccak256(abi.encode(orderSeed, "sell"))) % orders.length];
+        bytes32 buyOrder = orders[uint256(keccak256(abi.encode(orderSeed, "buy"))) % orders.length];
+        bool idFree = dvp.getInstruction(id).state == DvP.State.None;
+        bool orderSpent = orderOwner[sellOrder] != bytes32(0) || orderOwner[buyOrder] != bytes32(0);
         vm.prank(operator);
         try dvp.propose(
-            _id(idSeed),
+            id,
+            sellOrder,
+            buyOrder,
             _p(s),
             _p(b),
             bound(bondAmt, 0, 40),
             bound(cashAmt, 0, 20_000_00),
             uint64(block.timestamp + bound(life, 0, 3 days))
-        ) {}
-            catch {}
+        ) {
+            _recordOrders(id, sellOrder, buyOrder);
+        } catch {
+            if (idFree && orderSpent) ++orderReuseRejections;
+        }
     }
 
     function affirm(uint256 idSeed, uint256 who) external checkTransitions {
@@ -163,9 +204,19 @@ contract DvPHandler is Test {
         bytes32 id = keccak256(abi.encode("through", ids.length));
         ids.push(id);
         vm.prank(operator);
+        bytes32 sellOrder = keccak256(abi.encode(id, "sell"));
+        bytes32 buyOrder = keccak256(abi.encode(id, "buy"));
         dvp.propose(
-            id, seller, buyer, bound(bondAmt, 1, 40), bound(cashAmt, 1, 20_000_00), uint64(block.timestamp + 1 days)
+            id,
+            sellOrder,
+            buyOrder,
+            seller,
+            buyer,
+            bound(bondAmt, 1, 40),
+            bound(cashAmt, 1, 20_000_00),
+            uint64(block.timestamp + 1 days)
         );
+        _recordOrders(id, sellOrder, buyOrder);
         _sync();
         vm.prank(seller);
         dvp.affirm(id);
@@ -323,10 +374,22 @@ contract DvPInvariantTest is DvPFixture {
         assertFalse(handler.illegalTransition(), "illegal state transition");
     }
 
+    /// @dev An order backs at most one instruction, ever, and the contract's record of which
+    ///      one never changes, whatever happens to that instruction afterwards.
+    function invariant_noOrderBacksTwoInstructions() public view {
+        assertFalse(handler.orderBackedTwoInstructions(), "an order was accepted for a second instruction");
+        uint256 n = handler.orderCount();
+        for (uint256 i = 0; i < n; ++i) {
+            bytes32 order = handler.orders(i);
+            assertEq(dvp.instructionOfOrder(order), handler.orderOwner(order), "order record changed");
+        }
+    }
+
     /// @dev Not a property of the contract: reports how much of the campaign actually settled,
     ///      so a handler that never reaches settlement is noticed.
     function afterInvariant() public {
         emit log_named_uint("settlements", handler.settlements());
         emit log_named_uint("failed settle attempts", handler.failedSettlements());
+        emit log_named_uint("proposals rejected for a spent order", handler.orderReuseRejections());
     }
 }

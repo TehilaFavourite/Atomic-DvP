@@ -20,7 +20,7 @@ use serde::Deserialize;
 
 use crate::chain::DvpClient;
 use crate::error::ServiceError;
-use crate::orders::Order;
+use crate::orders::{OrderInput, Trade};
 use crate::reconcile::{InstructionState, Settings};
 use crate::retry::Backoff;
 
@@ -85,21 +85,28 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<T, ServiceEr
     })
 }
 
-async fn run(args: Args) -> Result<bool, ServiceError> {
-    let orders: Vec<Order> = read_json(&args.orders)?;
-    let trades = orders::match_orders(&orders)?;
-    println!(
-        "info  {} orders matched into {} trades",
-        orders.len(),
-        trades.len()
-    );
-    for t in &trades {
+fn print_trades(trades: &[Trade]) {
+    println!("info  {} trades", trades.len());
+    for t in trades {
         println!(
             "info  trade {} sell={} buy={} bonds={} cash={}",
-            t.id, t.sell_order, t.buy_order, t.bond_amount, t.cash_amount
+            t.id, t.sell_label, t.buy_label, t.bond_amount, t.cash_amount
         );
     }
-    if args.dry_run || trades.is_empty() {
+}
+
+async fn run(args: Args) -> Result<bool, ServiceError> {
+    let inputs: Vec<OrderInput> = read_json(&args.orders)?;
+    let orders = orders::load(&inputs)?;
+    for o in &orders {
+        println!(
+            "info  order {} ref={} {:?} qty={} price={}",
+            o.id, o.label, o.side, o.quantity, o.price
+        );
+    }
+    if args.dry_run {
+        // Without the chain every order is treated as unused.
+        print_trades(&orders::match_orders(&orders));
         return Ok(true);
     }
 
@@ -137,22 +144,25 @@ async fn run(args: Args) -> Result<bool, ServiceError> {
         max_wait: args.max_wait_secs.map(Duration::from_secs),
         backoff: Backoff::default(),
     };
+    // Which orders are already used is read from the contract, not remembered or assumed.
+    let trades = reconcile::plan(&client, &orders, settings.backoff).await?;
+    print_trades(&trades);
     let outcomes = reconcile::run(&client, &trades, settings).await?;
 
-    let mut all_final = true;
+    let mut all_done = true;
     for o in &outcomes {
         println!(
-            "result {} {:?} proposedNow={} settledNow={}",
-            o.id, o.state, o.proposed_now, o.settled_now
+            "result {} {:?} proposedNow={} settledNow={} orderSpent={}",
+            o.id, o.state, o.proposed_now, o.settled_now, o.order_spent
         );
-        all_final &= o.state.is_final();
+        all_done &= o.is_done();
     }
     let settled = outcomes
         .iter()
         .filter(|o| o.state == InstructionState::Settled)
         .count();
     println!("info  {settled} of {} trades settled", outcomes.len());
-    Ok(all_final)
+    Ok(all_done)
 }
 
 #[tokio::main]
