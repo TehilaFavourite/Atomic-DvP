@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: MIT
 # Generate the non-validator keys for the local network, as Foundry encrypted keystores.
+# (Governance keys first; the application and participant keys were added in M1.)
 #
 # Usage: scripts/gen-governance-keys.sh
 #
@@ -9,6 +10,11 @@
 #                   to hand ownership to the timelock, then never again.
 #   safe-owner-1..3 owners of the 2-of-3 governance Safe.
 #   deployer        deploys contracts and pays for nothing (the network has free gas).
+#   kyc-agent, token-agent, issuer, operator
+#                   application roles: identity registry agent, bond agent, cash issuer and
+#                   DvP operator (the key the settlement service signs with).
+#   seller, buyer   demo trading participants.
+#   outsider        an account that is never put on the allowlist, for negative tests.
 #   <name>.address  the account address of each key, for scripts that only need the address.
 #   .password       random keystore password, mode 600.
 #
@@ -23,7 +29,13 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIR="$ROOT/network/keys"
-NAMES=(genesis-owner safe-owner-1 safe-owner-2 safe-owner-3 deployer)
+NAMES=(
+  genesis-owner safe-owner-1 safe-owner-2 safe-owner-3 deployer
+  # Application roles and demo participants (M1 onwards).
+  kyc-agent token-agent issuer operator seller buyer
+  # Deliberately left off the account allowlist; used by the permissioning tests.
+  outsider
+)
 
 mkdir -p "$DIR"
 chmod 700 "$DIR"

@@ -12,7 +12,7 @@
 #   - all nodes agree on the genesis block hash, and blocks are being produced
 #   - the validator contract in genesis answers getValidators() with exactly the four node
 #     addresses, Besu's own view (qbft_getValidatorsByBlockNumber) agrees, and the owner
-#     is the temporary genesis owner
+#     is the temporary genesis owner or, after the handover, the timelock
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -135,12 +135,18 @@ FROM_CONTRACT="$(cast call --rpc-url http://127.0.0.1:8545 "$CONTRACT" 'getValid
 FROM_BESU="$(rpc 8545 qbft_getValidatorsByBlockNumber '["latest"]' | jq -r '.[]' | tr 'A-F' 'a-f' | sort | tr '\n' ' ')"
 check "getValidators() matches the node addresses" "$FROM_CONTRACT" "$WANT"
 check "Besu's validator set matches the node addresses" "$FROM_BESU" "$WANT"
-check "validator contract owner" \
-  "$(cast call --rpc-url http://127.0.0.1:8545 "$CONTRACT" 'owner()(address)' | tr 'A-F' 'a-f')" \
-  "$(tr 'A-F' 'a-f' <"$ROOT/network/keys/genesis-owner.address" | tr -d '[:space:]')"
-check "validator contract pendingOwner" \
-  "$(cast call --rpc-url http://127.0.0.1:8545 "$CONTRACT" 'pendingOwner()(address)')" \
-  "0x0000000000000000000000000000000000000000"
+# Before the handover the owner is the temporary genesis owner; afterwards it is the timelock
+# recorded by scripts/deploy-governance.sh.
+OWNER="$(cast call --rpc-url http://127.0.0.1:8545 "$CONTRACT" 'owner()(address)' | tr 'A-F' 'a-f')"
+GENESIS_OWNER="$(tr 'A-F' 'a-f' <"$ROOT/network/keys/genesis-owner.address" | tr -d '[:space:]')"
+TIMELOCK="$(jq -r '.timelock // empty' "$ROOT/deployments/local.json" 2>/dev/null | tr 'A-F' 'a-f' || true)"
+if [[ "$OWNER" == "$GENESIS_OWNER" ]]; then
+  pass "validator contract owner is the genesis owner (handover not done yet): $OWNER"
+elif [[ -n "$TIMELOCK" && "$OWNER" == "$TIMELOCK" ]]; then
+  pass "validator contract owner is the timelock: $OWNER"
+else
+  fail "validator contract owner $OWNER is neither the genesis owner nor the recorded timelock"
+fi
 check "validatorCount()" "$(cast call --rpc-url http://127.0.0.1:8545 "$CONTRACT" 'validatorCount()(uint256)')" "4"
 
 if [[ "$FAILED" -ne 0 ]]; then

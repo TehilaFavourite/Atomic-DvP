@@ -11,7 +11,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 3. M3 tokenised deposit | Done |
 | 4. M4 DvP | Done |
 | 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Done |
-| 6. M1 permissioning | Not started |
+| 6. M1 permissioning | Done |
 | 7. M6 invariants and faults | Not started |
 | 8. M5 Rust service | Not started |
 | 9. M7 threat model and write-up | Not started |
@@ -241,3 +241,38 @@ Also know: free gas (`zeroBaseFee` plus `--min-gas-price=0`), discovery off with
    Model answer: validators are read from a contract, `ValidatorSet`, owned by a timelock. A 2-of-3 Safe is the only account that can schedule a timelock operation, so one key is not enough; my deployment script shows a one-signature transaction is rejected with Safe's GS020. After the delay anyone can execute, but only the exact call that was scheduled. The Safe can cancel during the delay. Locally the delay is 60 seconds; in production I would use 24 to 48 hours.
 3. **Why put the validator contract in genesis, and what does that cost you?**
    Model answer: Besu needs the validator set to produce block 1, so the contract must exist at block 0; it cannot be deployed by a transaction. The cost is that no constructor runs. I write the storage directly, generated from the compiler's storage layout, and I cannot use immutables. The contract's metadata hash is part of the bytecode, so any source change gives a different genesis hash, which means a new chain. I accepted that for a local network because the bytecode then identifies its exact source.
+
+---
+
+## Step 6 (M1): node and account permissioning
+
+### What was built
+
+- `scripts/gen-permissions.sh`: writes `network/permissions_config.toml` with the node allowlist (enodes of node1 to node5) and the account allowlist (every local key except `outsider` and `genesis-owner`).
+- `compose.yaml`: both permissioning flags on for every node; the entrypoint copies the allowlist into the node's data directory at start.
+- `scripts/gen-governance-keys.sh`: now also creates the application role keys (`kyc-agent`, `token-agent`, `issuer`, `operator`), the demo participants (`seller`, `buyer`) and `outsider`.
+- `scripts/test-permissioning.sh`: six live tests. `script/permissioning/Eip7702Demo.sol`: two tiny contracts for the EIP-7702 test.
+
+### Things to understand
+
+1. **Only file-based permissioning exists now.** Besu 26.11 has no onchain permissioning. The allowlist is a TOML file each node reads at startup. There is no shared, on-chain source of truth: every operator must deploy the same file.
+2. **Account permissioning is a transaction-pool rule, not a consensus rule.** A node checks the sender when it receives a transaction and when it builds a block. It does not check blocks made by other validators. So it holds only if every validator enforces the same list.
+3. **It checks the sender only.** `scripts/test-permissioning.sh` step 6 shows an unlisted account acting as `msg.sender` through EIP-7702, with an allowlisted account paying to send the transaction. Sender permissioning is not an access-control list for contracts.
+4. **So the real access control is in the contracts.** The identity registry, the cash allowlist, `onlyAgent`, `onlyOwner` and the DvP party checks all test addresses inside the EVM, where every validator enforces them as part of consensus. Network permissioning is the outer fence; the contracts are the lock.
+5. **Why the allowlist is copied, not mounted (`compose.yaml` entrypoint).** Besu will not start unless it can write the file. Mounting it read-write into four containers would let any node change the shared file, so each node gets its own copy.
+
+### What would break if done differently
+
+- If the tokens relied on "only allowlisted accounts can transact" instead of their own checks, the EIP-7702 path would let an unlisted account hold or move them.
+- If node5 were not on the node allowlist, the fifth-validator run would fail: the validators would refuse its connection.
+- If validators had different account lists, a transaction could be accepted by one proposer and ignored by the others, so it would be mined only when that validator proposes.
+- With a read-only mount, Besu exits at startup with `ERROR_ALLOWLIST_PERSIST_FAIL`.
+
+### Interview questions
+
+1. **Your network is permissioned. Does that mean only approved accounts can use your contracts?**
+   Model answer: no, and I tested it. Besu's account permissioning checks the sender of a transaction at the transaction pool. With EIP-7702, an unlisted account can sign an authorization, an allowlisted account sponsors it, and the unlisted account then acts as `msg.sender`. Also, validators do not re-check other validators' blocks. So I treat network permissioning as a first filter and put the real rules in the contracts: the identity registry, the cash allowlist and role checks, which run in consensus on every node.
+2. **Why file-based permissioning, and what is its main weakness?**
+   Model answer: it is the only mode Besu 26.11 still ships; onchain permissioning is gone. The weakness is that the list is a local file read at startup. There is no single source of truth and no atomic update: changing it means editing a file on every node and restarting them one by one, and during that window nodes disagree. A production network would need tooling to distribute and audit the file, or a plugin.
+3. **How did you prove an unapproved node cannot join?**
+   Model answer: I start a node with a fresh key but everything else right: same image, same genesis, an IP inside the allowed subnet and the same static-nodes file, so it dials all four validators. After 45 seconds it has 0 peers and is still at block 0 while the real chain is far ahead, and the validators still have exactly 3 peers each. As a control, node5, whose enode is on the list, connects to all four. Without the control, a node failing to peer could just be a broken test.

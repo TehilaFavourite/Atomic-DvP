@@ -40,3 +40,11 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - Governance keystores sit beside their password file on the local machine.
 - Free gas: there is no fee to price out spam. Account permissioning (M1) and the per-transaction gas cap are the controls.
 - Safe artifacts are fetched from npm. A compromised registry is caught by the pinned sha512 and by the code-hash check against `safe-deployments`, but both pins were taken from npm on the same day; an independent check would compare the code hash with the canonical Safe deployment on a public chain.
+
+## Permissioning (from M1)
+
+- Account permissioning is enforced per node, at the transaction pool and when building a block. Blocks from other validators are not re-checked. One compromised or misconfigured validator can include transactions from any sender in the blocks it proposes.
+- EIP-7702 side-step (tested): an unlisted account can act on-chain, as `msg.sender`, through a type-4 transaction sponsored by an allowlisted account. The sender allowlist is not a list of who can act.
+- The allowlist file is static. Removing a compromised account means regenerating the file and restarting every node; until the last node restarts, that node still accepts the account's transactions.
+- Node permissioning identifies peers by enode (public key, IP, port). A stolen node key plus the right IP is accepted.
+- RPC is bound to localhost with no authentication. Anyone with local access can submit signed transactions and read all state; all chain data is visible to every node operator (no privacy between participants).

@@ -26,3 +26,9 @@ network/safe-artifacts/
 
 # Addresses deployed to the disposable local network
 deployments/local.json
+
+# Generated from the local keys; see scripts/gen-permissions.sh
+network/permissions_config.toml
+
+# Throwaway key for the unapproved-node test; see scripts/test-permissioning.sh
+network/nodes/intruder/
