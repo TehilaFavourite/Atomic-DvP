@@ -20,7 +20,7 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 ## Contracts and deployment
 
-- [ ] Validator contract (option A): owner-controlled add/remove with 4–32 bounds, two-step ownership, no renounce, events, not upgradeable.
+- [x] Validator contract (option A): owner-controlled add/remove with 4–32 bounds, two-step ownership, no renounce, events, not upgradeable.
 - [ ] Foundry deployment script (broadcast) for the test contract.
 - [ ] Post-deployment checks: deployed address has code; read back a known value.
 - [ ] Write deployed addresses and chain metadata to a per-network JSON file for M5.
@@ -37,11 +37,11 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 - [ ] 2-of-3 Safe threshold (one signature is insufficient).
 - [ ] Temporary genesis owner loses control: its validator-contract calls revert after the transfer.
-- [ ] Four-validator floor and 32-validator cap.
+- [x] Four-validator floor and 32-validator cap.
 - [ ] Key rotation at exactly 4 validators: add-then-remove in one timelock batch succeeds; remove-first reverts.
 - [ ] Key rotation at exactly 32 validators: remove-then-add in one timelock batch succeeds; add-first reverts.
 - [ ] Batch atomicity, integration test with the real OpenZeppelin `TimelockController` owning `ValidatorSet`: `scheduleBatch` an add plus a remove where one call reverts, wait out the delay, and show `executeBatch` reverts with neither change applied (validator set byte-for-byte unchanged) and the operation still `Ready`, not `Done`. The `ValidatorSet` unit tests make the two calls separately, so they do not prove atomicity.
-- [ ] Validator contract invariants: length always 4–32; no duplicates or zero addresses; `indexPlusOne` agrees with the array; `getValidators()` never reverts; only the owner changes state.
+- [x] Validator contract invariants: length always 4–32; no duplicates or zero addresses; `indexPlusOne` agrees with the array; `getValidators()` never reverts; only the owner changes state.
 - [ ] Minimum delay enforced; delay changes go through the timelock and wait out the current delay.
 - [ ] Executing before the operation is ready reverts.
 - [ ] Executing with altered calldata reverts (different, unscheduled operation ID).

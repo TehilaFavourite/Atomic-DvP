@@ -12,3 +12,14 @@ optimizer = true
 optimizer_runs = 200
 
 extra_output = ["storageLayout"]
+
+# Invariant campaigns: a fast default for the edit-test loop, and a deep profile
+# (FOUNDRY_PROFILE=deep forge test) run before each milestone commit.
+[profile.default.invariant]
+runs = 64
+depth = 256
+
+[profile.deep]
+[profile.deep.invariant]
+runs = 256
+depth = 500

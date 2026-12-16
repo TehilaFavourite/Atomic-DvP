@@ -149,3 +149,16 @@
 
 - [Besu QBFT configuration and validator management](https://docs.besu-eth.org/private-networks/how-to/configure/consensus/qbft)
 - [OpenZeppelin TimelockController access-control guide](https://docs.openzeppelin.com/contracts/5.x/access-control#delayed_operation)
+
+## M0: ValidatorSet ownership details
+
+- **Context:** The design requires two-step ownership with no renounce. Two edge cases needed a decision: how to withdraw a nomination, and what `acceptOwnership` does when nothing is pending.
+- **Options:** (A) reject `transferOwnership(address(0))`, so a bad nomination can only be overwritten with another address; (B) accept `address(0)` as "cancel the pending transfer", as OpenZeppelin `Ownable2Step` does.
+- **Choice:** B. `transferOwnership(address(0))` clears `pendingOwner`. `acceptOwnership` reverts with `NotPendingOwner` when `pendingOwner` is zero, so `owner` can never become zero even for a caller at `address(0)`. There is no `renounceOwnership` function at all.
+- **Consequences:** The owner can withdraw a mistaken nomination without naming anyone else. The zero check was added after a unit test (`test_transferOwnership_zeroCancelsButNeverRenounces`) showed that without it a call from `address(0)` would succeed and set the owner to zero. No key for `address(0)` is known, but the contract no longer depends on that.
+
+## M0: Foundry version and invariant profiles
+
+- **Context:** The installed Foundry is now 1.9.0 (the dependency-pinning note above was observed on 1.8.5). Invariant campaigns at Foundry's default 256 runs × depth 500 took about 140 s for ValidatorSet alone.
+- **Choice:** The default profile runs invariants at 64 runs × depth 256 for the edit-test loop. `FOUNDRY_PROFILE=deep` runs 256 × 500 and is run before each milestone commit.
+- **Consequences:** Foundry 1.9.0 runs all `invariant_*` functions of one test contract in a single shared campaign and reports it as one test; the per-invariant PASS/FAIL lines are still printed. Each invariant suite is mutation-checked once by hand (break the contract, confirm an invariant fails, restore), so a suite that can never fail is caught.

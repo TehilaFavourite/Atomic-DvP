@@ -319,6 +319,150 @@ contract ValidatorSetTest is Test {
     }
 
     // ---------------------------------------------------------------------------------------
+    // Ownership
+    // ---------------------------------------------------------------------------------------
+
+    function test_transferOwnership_setsPendingOnlyAndEmits() public {
+        address next = makeAddr("timelock");
+
+        vm.expectEmit(address(set));
+        emit ValidatorSet.OwnershipTransferStarted(owner, next);
+        vm.prank(owner);
+        set.transferOwnership(next);
+
+        assertEq(set.pendingOwner(), next);
+        assertEq(set.owner(), owner, "owner is unchanged until acceptance");
+    }
+
+    function test_acceptOwnership_movesOwnershipAndClearsPending() public {
+        address next = makeAddr("timelock");
+        vm.prank(owner);
+        set.transferOwnership(next);
+
+        vm.expectEmit(address(set));
+        emit ValidatorSet.OwnershipTransferred(owner, next);
+        vm.prank(next);
+        set.acceptOwnership();
+
+        assertEq(set.owner(), next);
+        assertEq(set.pendingOwner(), address(0));
+    }
+
+    /// @dev The genesis-owner handover: after acceptance the old owner has no authority left.
+    function test_acceptOwnership_previousOwnerLosesControl() public {
+        address next = makeAddr("timelock");
+        vm.prank(owner);
+        set.transferOwnership(next);
+        vm.prank(next);
+        set.acceptOwnership();
+
+        vm.startPrank(owner);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotOwner.selector, owner));
+        set.addValidator(makeAddr("validator5"));
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotOwner.selector, owner));
+        set.removeValidator(initial[0]);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotOwner.selector, owner));
+        set.transferOwnership(owner);
+        vm.stopPrank();
+
+        vm.prank(next);
+        set.addValidator(makeAddr("validator5"));
+        assertEq(set.validatorCount(), 5);
+    }
+
+    function test_transferOwnership_replacesEarlierNomination() public {
+        address wrong = makeAddr("typo");
+        address right = makeAddr("timelock");
+        vm.startPrank(owner);
+        set.transferOwnership(wrong);
+        set.transferOwnership(right);
+        vm.stopPrank();
+
+        vm.prank(wrong);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotPendingOwner.selector, wrong));
+        set.acceptOwnership();
+    }
+
+    function test_transferOwnership_zeroCancelsButNeverRenounces() public {
+        address next = makeAddr("timelock");
+        vm.startPrank(owner);
+        set.transferOwnership(next);
+        set.transferOwnership(address(0));
+        vm.stopPrank();
+        assertEq(set.pendingOwner(), address(0));
+
+        vm.prank(next);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotPendingOwner.selector, next));
+        set.acceptOwnership();
+
+        // The zero address can never accept, so owner never becomes zero.
+        vm.prank(address(0));
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotPendingOwner.selector, address(0)));
+        set.acceptOwnership();
+        assertEq(set.owner(), owner);
+    }
+
+    function test_renounceOwnership_doesNotExist() public {
+        vm.prank(owner);
+        (bool ok,) = address(set).call(abi.encodeWithSignature("renounceOwnership()"));
+        assertFalse(ok, "no renounce function: the call hits no selector and reverts");
+        assertEq(set.owner(), owner);
+    }
+
+    function testFuzz_transferOwnership_revertsForNonOwner(address caller, address next) public {
+        vm.assume(caller != owner);
+        vm.prank(caller);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotOwner.selector, caller));
+        set.transferOwnership(next);
+    }
+
+    function testFuzz_acceptOwnership_revertsForAnyoneButPending(address caller) public {
+        address next = makeAddr("timelock");
+        vm.assume(caller != next);
+        vm.prank(owner);
+        set.transferOwnership(next);
+
+        vm.prank(caller);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotPendingOwner.selector, caller));
+        set.acceptOwnership();
+    }
+
+    function test_acceptOwnership_revertsWithNoTransferInProgress() public {
+        vm.prank(owner);
+        vm.expectRevert(abi.encodeWithSelector(ValidatorSet.NotPendingOwner.selector, owner));
+        set.acceptOwnership();
+    }
+
+    // ---------------------------------------------------------------------------------------
+    // Views
+    // ---------------------------------------------------------------------------------------
+
+    function test_isValidator_tracksAddAndRemove() public {
+        address v = makeAddr("validator5");
+        for (uint256 i = 0; i < initial.length; ++i) {
+            assertTrue(set.isValidator(initial[i]), "index 0 must count too");
+        }
+        assertFalse(set.isValidator(v));
+        assertFalse(set.isValidator(address(0)));
+
+        vm.startPrank(owner);
+        set.addValidator(v);
+        assertTrue(set.isValidator(v));
+        set.removeValidator(initial[0]);
+        vm.stopPrank();
+        assertFalse(set.isValidator(initial[0]));
+        assertTrue(set.isValidator(v), "moved validator is still a validator");
+    }
+
+    function test_validatorCount_matchesGetValidatorsLength() public {
+        assertEq(set.validatorCount(), 4);
+        vm.prank(owner);
+        set.addValidator(makeAddr("validator5"));
+        assertEq(set.validatorCount(), set.getValidators().length);
+        assertEq(set.validatorCount(), 5);
+    }
+
+    // ---------------------------------------------------------------------------------------
     // Helpers
     // ---------------------------------------------------------------------------------------
 

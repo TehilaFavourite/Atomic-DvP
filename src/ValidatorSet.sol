@@ -114,6 +114,45 @@ contract ValidatorSet {
         emit ValidatorRemoved(validator);
     }
 
+    /// @notice Nominates `newOwner` as the next owner. Ownership moves only when `newOwner`
+    ///         calls `acceptOwnership`, so a mistyped address cannot freeze the validator set.
+    /// @dev Calling again replaces the nomination; nominating `address(0)` cancels it. This is
+    ///      not a renounce: nobody can call `acceptOwnership` as the zero address, so `owner`
+    ///      can never become zero. There is deliberately no `renounceOwnership`, because an
+    ///      ownerless set could never change again.
+    /// @param newOwner Account that must accept ownership (the timelock, after genesis), or
+    ///        `address(0)` to cancel a pending transfer.
+    function transferOwnership(address newOwner) external onlyOwner {
+        pendingOwner = newOwner;
+        emit OwnershipTransferStarted(owner, newOwner);
+    }
+
+    /// @notice Completes an ownership transfer. Only the pending owner can call it.
+    /// @dev The zero check matters: with no transfer in progress `pendingOwner` is zero, and
+    ///      without it a call from `address(0)` would set `owner` to zero and freeze the set.
+    ///      No key for `address(0)` is known, but the contract does not rely on that.
+    function acceptOwnership() external {
+        address pending = pendingOwner;
+        if (pending == address(0) || msg.sender != pending) revert NotPendingOwner(msg.sender);
+        address previous = owner;
+        owner = msg.sender;
+        delete pendingOwner;
+        emit OwnershipTransferred(previous, msg.sender);
+    }
+
+    /// @notice Returns whether `account` is currently a validator.
+    /// @param account Address to check.
+    /// @return True if `account` is in the set.
+    function isValidator(address account) external view returns (bool) {
+        return _indexPlusOne[account] != 0;
+    }
+
+    /// @notice Returns the number of validators.
+    /// @return The length of the validator set.
+    function validatorCount() external view returns (uint256) {
+        return _validators.length;
+    }
+
     /// @dev Reverts with `NotOwner` unless the caller is the owner.
     function _checkOwner() private view {
         if (msg.sender != owner) revert NotOwner(msg.sender);
