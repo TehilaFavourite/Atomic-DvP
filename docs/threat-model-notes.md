@@ -54,3 +54,13 @@ Notes collected while building, to feed the M7 STRIDE threat model.
 - Two of four validators offline halts the chain. Nothing forks and pending transactions survive, but no settlement can happen, and instructions can pass their expiry during the halt.
 - Recovery after a halt takes roughly as long as the halt lasted, because round timeouts double. An attacker who can keep two validators down for an hour delays settlement for well over an hour.
 - One slow or offline validator halves throughput on its proposer turns even though the chain continues.
+
+## Settlement service (from M5)
+
+- The service holds one key: the DvP operator. With it an attacker can propose any number of instructions (spam, and noise for the parties), but cannot affirm, and so cannot settle anything the parties did not affirm on-chain. The key is an encrypted keystore with the password in a file next to it; anyone who can read both has the key.
+- Orders come from a JSON file with no signatures. A forged order becomes at most a proposed instruction that the named party never affirms. The on-chain affirmation is the real consent; the orders file is not.
+- Trade ids are predictable. A participant can propose an instruction under the id of an expected trade with different terms. The service detects the mismatch and refuses to act (`TermsMismatch`), so the result is a blocked trade, not a wrong settlement. The same participant could also simply decline to affirm.
+- Editing the orders file between runs can re-match an order under a new id and fill it twice (each fill still needs both parties to affirm). The file must be treated as append-only.
+- The service trusts its RPC node. A lying node could say `Affirmed` when it is not (the settle then reverts on honest validators) or hide a settlement (the service resends and the contract rejects it). It cannot cause a double settlement; it can cause delay and wasted transactions.
+- Settlement is permissionless, so the service is not a single point of failure for settling: either party can call `settle` on an affirmed instruction. It is a single point of failure for proposing matched trades.
+- No retry of a write without re-reading state. If the service is killed after sending `settle` and before seeing the receipt, the next run reads `Settled` and sends nothing (tested live and in unit tests).

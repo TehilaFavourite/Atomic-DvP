@@ -1,0 +1,19 @@
+[package]
+name = "settlement-service"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Matches bond orders and drives DvP instructions to settlement on the Besu network"
+publish = false
+
+[dependencies]
+alloy = { version = "2.8", features = ["contract", "network", "provider-http", "rpc-types", "signer-keystore", "signer-local", "sol-types"] }
+clap = { version = "4", features = ["derive"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"

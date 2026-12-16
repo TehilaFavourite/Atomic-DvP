@@ -32,3 +32,6 @@ network/permissions_config.toml
 
 # Throwaway key for the unapproved-node test; see scripts/test-permissioning.sh
 network/nodes/intruder/
+
+# Rust build output
+service/target/

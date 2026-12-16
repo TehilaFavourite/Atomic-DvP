@@ -262,3 +262,37 @@
 - **Mutation checks:** every invariant suite was run once against a deliberately broken contract to confirm it can fail (removed slot clearing in `ValidatorSet`; removed identity and compliance checks in `BondToken`; removed the sender allowlist check in `TokenisedDeposit`; swallowed cash-leg failure and removed expiry check in `DvP`). All were caught. This is manual, not automated.
 - **Fault scenario (`scripts/fault-validators.sh`):** stop one validator: 9 blocks in 30 s instead of 15, and transactions still mine. Stop a second: no blocks, both survivors stay on the same head, a submitted transaction stays pending. Restart one: the chain resumes by itself and the pending transaction is mined.
 - **Finding, recovery time grows with halt time:** QBFT doubles the round timeout after every failed round (`requesttimeoutseconds = 4`, so 4, 8, 16 … seconds). After a 40 s halt the chain resumed 67 s after the third validator returned. After an accidental halt of about 10 minutes the survivors were in round 8 with a 1024 s timer; the restarted validators missed that round-change broadcast and had to climb to round 8 on their own timers, and the chain resumed about 9 minutes after they returned. A halt is safe (no fork, no lost transactions) but recovery is not instant, and an operator who restarts all validators together gets back to round 0 sooner than one who waits.
+
+## M5: Settlement service
+
+**Context.** The build order asks for a minimal Rust service: match orders, submit settlement, and never settle twice after a restart or retry. Versions checked on crates.io on 2026-12-16: `alloy` 2.8.0, `thiserror` 2.0, `tokio` 1.54, built with rustc 1.94.1. Nothing used here is deprecated in alloy 2.8 (`ProviderBuilder::connect_http`, `sol!` with `#[sol(rpc)]`, `PrivateKeySigner::decrypt_keystore`).
+
+**Where does the service keep its state?**
+- Options: (a) a local database of trades and their progress; (b) no local state, with the chain as the only record; (c) both, reconciled at start-up.
+- Choice: (b). On each pass the service reads `DvP.stateOf(id)` and takes the single step that state calls for (`reconcile::next_action`): `None` → propose, `Proposed` → wait, `Affirmed` → settle, anything final → nothing.
+- Consequences: a restart has nothing stale to trust and nothing to migrate. The cost is one or two reads per trade per pass, and no history beyond what the chain's events hold.
+
+**How is "never settles twice" guaranteed?**
+- The contract is the guarantee: `settle` flips `Affirmed` to `Settled` before the token calls and reverts in any other state, and an id can be proposed once ever. The service adds two things: trade ids are deterministic (`keccak256("atomic-dvp/trade/v1" ‖ 0x00 ‖ sell id ‖ 0x00 ‖ buy id)`), so the same match is always the same instruction; and it sends `settle` only when the chain says `Affirmed`, so a rerun normally sends nothing.
+- A failed or unanswered write is never resent blind. The loop logs it and re-reads the state on the next pass. Only reads are retried in place.
+- Rejected: a client-side "already settled" flag file. It would be a second source of truth that can disagree with the chain.
+
+**What does the service's key control?**
+- Choice: the service holds only the operator key (a DvP agent). It can propose. It cannot affirm for a party (`NotParty`), and `settle` is permissionless anyway. Parties affirm with their own keys.
+- Consequences: a stolen operator key can create spam instructions, but cannot move anyone's assets on terms they did not affirm.
+
+**Instruction with our id but different terms.**
+- Trade ids are predictable, and a party may propose its own instructions, so someone could occupy an id before the service does. The service compares seller, buyer and both amounts with its own match and stops with `TermsMismatch` if they differ. It never settles an instruction it did not match. Expiry is not compared: it differs between runs by design.
+- Consequence: one participant can block one specific trade id (a nuisance, not a loss). Recorded in the threat notes.
+
+**Matching rule.**
+- Choice: the simplest deterministic rule. Buy orders in file order; each walks the sell orders in file order and fills against any sell priced at or below its limit, at the sell's price, with partial fills. No self-trades. Not price-time priority across the whole book; that was not the point of the milestone.
+- Consequence and limit: matching is a pure function of the orders file. Appending orders is safe. Editing, reordering or deleting earlier orders between runs can change which pairs match, which creates new ids and could fill an order twice. A production service would persist fills or take orders from an append-only log.
+
+**Transactions.** Legacy type with gas price 0, like the scripts, because the chain is free-gas. `alloy` estimates gas before sending, so a call that would revert is rejected with the contract's custom error and never reaches a block.
+
+**Retries.** Exponential backoff (0.5 s doubling to 8 s, 6 attempts) on transport errors only. A JSON-RPC error response or a revert is the node's answer and is not retried. If the node stays down the service exits non-zero having sent nothing.
+
+**Lints.** `clippy::unwrap_used` and `clippy::expect_used` are denied in `Cargo.toml`; `service/clippy.toml` allows them in tests only, which is the project convention.
+
+**Tests.** 23 Rust unit tests, including an in-memory ledger with the contract's guards that can lose a response after the write took effect. Live: `scripts/demo-settlement.sh` runs the service three times around the parties' affirmations and checks balances, the operator's nonce and the contract state.

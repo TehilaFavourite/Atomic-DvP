@@ -31,7 +31,7 @@ Design rationale for each item is in [decisions.md](decisions.md).
 
 ## Executor scope
 
-- [ ] Any account can execute a ready operation in M0. Once M1 account permissioning is on, only permitted accounts can submit the execution transaction; record this as an M1 test.
+- [x] Any account can execute a ready operation in M0. Once M1 account permissioning is on, only permitted accounts can submit the execution transaction; record this as an M1 test.
 
 ## Tests
 

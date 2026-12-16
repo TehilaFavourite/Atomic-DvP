@@ -154,3 +154,33 @@ timelock_wait_ready() {
 timelock_execute() {
   send_as "${6:-deployer}" "$1" 'execute(address,uint256,bytes,bytes32,bytes32)' "$2" 0 "$3" "$4" "$5" >/dev/null
 }
+
+# timelock_batch <timelock> <safe> <salt> <signer key 1> <signer key 2> -- <target> <data> [<target> <data>...]
+# Schedules the calls as one batch through the Safe, waits out the delay and executes it.
+# All calls run in one transaction: either every call succeeds or none is applied.
+timelock_batch() {
+  local timelock="$1" safe="$2" salt="$3" key1="$4" key2="$5" delay call id
+  shift 6
+  local targets=() values=() payloads=()
+  while [[ $# -gt 0 ]]; do
+    targets+=("$1")
+    values+=("0")
+    payloads+=("$2")
+    shift 2
+  done
+  local t v p
+  t="[$(IFS=,; echo "${targets[*]}")]"
+  v="[$(IFS=,; echo "${values[*]}")]"
+  p="[$(IFS=,; echo "${payloads[*]}")]"
+  delay="$(cast call --rpc-url "$RPC_URL" "$timelock" 'getMinDelay()(uint256)' | awk '{print $1}')"
+  call="$(cast calldata 'scheduleBatch(address[],uint256[],bytes[],bytes32,bytes32,uint256)' \
+    "$t" "$v" "$p" "$ZERO_BYTES32" "$salt" "$delay")"
+  safe_exec "$safe" "$timelock" "$call" "$key1" "$key2"
+  id="$(cast call --rpc-url "$RPC_URL" "$timelock" \
+    'hashOperationBatch(address[],uint256[],bytes[],bytes32,bytes32)(bytes32)' "$t" "$v" "$p" "$ZERO_BYTES32" "$salt")"
+  ok "batch of ${#targets[@]} calls scheduled, operation $id"
+  timelock_wait_ready "$timelock" "$id"
+  send_as deployer "$timelock" 'executeBatch(address[],uint256[],bytes[],bytes32,bytes32)' \
+    "$t" "$v" "$p" "$ZERO_BYTES32" "$salt" >/dev/null
+  ok "batch executed"
+}

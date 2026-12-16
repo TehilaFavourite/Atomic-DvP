@@ -13,7 +13,7 @@ Written during build mode so I can learn and defend the code afterwards. One sec
 | 5. M0 rest (genesis, network, Safe, timelock, node5, UPGRADING.md) | Done |
 | 6. M1 permissioning | Done |
 | 7. M6 invariants and faults | Done |
-| 8. M5 Rust service | Not started |
+| 8. M5 Rust service | Done |
 | 9. M7 threat model and write-up | Not started |
 
 ---
@@ -311,3 +311,43 @@ Invariant suites in the repo: `ValidatorSet` (5), `BondToken` (4), `TokenisedDep
    Model answer: the chain halts. There is no fork and nothing is rolled back, because QBFT finality is immediate. Transactions already submitted wait in the pool and are mined after recovery; I tested that. The business risk is time: instructions can pass their expiry during the halt and then cannot settle, so parties would need to re-instruct. Recovery is automatic once three validators are back, but it is not instant.
 3. **Why did recovery take 9 minutes in one of your runs?**
    Model answer: QBFT doubles the round timeout each time a round fails. During a 10 minute halt the two surviving validators reached round 8, with a 1024 second timer. The validators I restarted began at round 0 and had missed the survivors' round-change messages, so they climbed through the rounds on their own timers until three nodes were in the same round. Shorter halts recover faster: after 40 seconds it took 67 seconds. In operations I would alert on round changes early and consider restarting all validators together after a long halt.
+
+---
+
+## Step 8 (M5): Rust settlement service
+
+### What was built
+
+- `service/`: a Rust binary, `settlement-service`, using `alloy` 2.8.
+  - `src/orders.rs`: order format, `match_orders`, `trade_id`.
+  - `src/reconcile.rs`: the `Ledger` trait, `next_action`, and the loop `run`.
+  - `src/chain.rs`: `DvpClient`, the real `Ledger` over the DvP contract.
+  - `src/retry.rs`: `with_backoff`. `src/error.rs`: `ServiceError` (`thiserror`).
+- `script/DeploySystem.s.sol` and `scripts/deploy-system.sh`: deploy the bond, cash and DvP contracts to the live network, owned by the timelock, and onboard a demo seller and buyer.
+- `scripts/demo-settlement.sh`: the live proof. Run it with the network up.
+- 23 Rust unit tests (`cargo test` in `service/`), `cargo clippy --all-targets -- -D warnings` clean.
+
+### Things to understand
+
+1. **The chain is the service's only memory (`reconcile::run`, `reconcile::next_action`).** There is no database. For each trade the service reads `stateOf(id)` and does the one thing that state calls for. A restart cannot resume from a stale record because there is no record.
+2. **Idempotency has three layers.** The contract (`DvP.settle` reverts unless `Affirmed`; an id is proposed once ever), deterministic ids (`orders::trade_id`), and the loop only sending `settle` when the chain says `Affirmed`. The first is the guarantee. The other two mean a rerun usually sends nothing instead of relying on a revert.
+3. **A write that fails or goes unanswered is not resent (`reconcile::step`).** The transaction may have been mined even though the response was lost. The loop logs the error and reads the state again on the next pass. Only reads go through `with_backoff`.
+4. **The service cannot affirm.** It holds the operator key only. The parties' on-chain `affirm` is the consent; the orders file is unauthenticated input.
+5. **The terms check (`reconcile::step`, `ServiceError::TermsMismatch`).** Before acting on an existing instruction the service compares seller, buyer and both amounts with its own match. Ids are predictable, so someone else could have put an instruction there first.
+
+### What would break if done differently
+
+- With a local "settled" file as the source of truth, a crash between sending the transaction and writing the file would make the next run send again. The contract would still reject it, but the service's own view would be wrong.
+- With random ids (a UUID per run), a restart before affirmation would propose the same trade again under a new id, and the parties could affirm and settle both.
+- If the loop resent `settle` on a transport error, it would send duplicates whenever a response was lost. They would revert, but on a chain with gas costs that is money, and it hides real failures in noise.
+- Without a separator in the id preimage, sell `ab` with buy `c` and sell `a` with buy `bc` would share an id.
+- Retrying a revert would loop forever on something that will never succeed.
+
+### Interview questions
+
+1. **Your service crashes right after sending `settle`. What happens on restart?**
+   Model answer: it matches the same orders, derives the same trade id, and reads the state from the contract. If the transaction was mined, the state is `Settled` and the service sends nothing. If it was not, the state is still `Affirmed` and it sends `settle` again. If both transactions somehow reached the chain, the second reverts with `WrongState`, because `settle` moves the instruction to `Settled` before touching tokens. I tested this with a fake ledger that applies the write and then drops the response, and live by running the service three times and checking the operator's nonce did not change on the third run.
+2. **Why no database?**
+   Model answer: every fact the service needs is already on-chain, and the chain is the one place that cannot disagree with itself. A database would be a second source of truth to keep consistent across crashes. The cost is that matching must be deterministic from its inputs, and my orders file must be append-only: if earlier orders are edited, pairs can re-match under new ids. A production version would persist fills or consume an append-only order log.
+3. **What can an attacker do with the service's key?**
+   Model answer: propose instructions. That is spam. They cannot affirm for a party, so nothing settles without both parties' own transactions, and `settle` is open to anyone already. They could also occupy the id of an expected trade with wrong terms; the service detects that and refuses to act, so the damage is a blocked trade. Compare that with a design where the service holds custody or can affirm: then the key would be worth the whole book.
